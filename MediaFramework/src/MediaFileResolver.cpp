@@ -90,19 +90,22 @@ namespace MediaFramework::FileResolver
 	// Directory grouping (with conflict resolution)
 	// ===================================================================
 	void MediaFileResolver::GroupDirectory(const std::filesystem::path& dir,
-		std::vector<InternalMediaDescriptor>& out)
+		std::vector<InternalMediaDescriptor>& out,
+		bool recursive)
 	{
 		std::unordered_map<std::string, InternalMediaDescriptor> groups;
+		auto options = std::filesystem::directory_options::skip_permission_denied;
 
-		for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+		auto processEntry = [&](const std::filesystem::directory_entry& entry) {
 			if (!entry.is_regular_file())
-				continue;
+				return;
 
 			const auto path = entry.path();
 			const auto stem = path.stem().string();
 			const auto ext = path.extension().string();
 
-			auto& desc = groups[stem];
+			const std::string groupKey = (path.parent_path() / stem).string();
+			auto& desc = groups[groupKey];
 
 			if (IsVideoExtension(ext)) {
 				if (!desc.primary.empty()) {
@@ -115,30 +118,42 @@ namespace MediaFramework::FileResolver
 				desc.mediaComposition.visualType = VisualType::Video;
 				if (!desc.audio.empty())
 					desc.mediaComposition.audioType = AudioType::Enabled;
-			} else if (IsImageExtension(ext)) {
+			}
+			else if (IsImageExtension(ext)) {
 				if (!desc.primary.empty() && IsVideoExtension(desc.primary.extension().string())) {
-					// Video already won — ignore this image
-					continue;
+					return;
 				}
 				desc.primary = path;
 				desc.mediaComposition.visualType = VisualType::Image;
 				if (!desc.audio.empty())
 					desc.mediaComposition.audioType = AudioType::Enabled;
-			} else if (IsAudioExtension(ext)) {
+			}
+			else if (IsAudioExtension(ext)) {
 				desc.audio = path;
 				desc.mediaComposition.audioType = AudioType::Enabled;
-			} else if (IsIniExtension(ext)) {
+			}
+			else if (IsIniExtension(ext)) {
 				desc.ini = path;
+			}
+			};
+
+		if (recursive) {
+			for (const auto& entry : std::filesystem::recursive_directory_iterator(dir, options)) {
+				processEntry(entry);
+			}
+		}
+		else {
+			for (const auto& entry : std::filesystem::directory_iterator(dir, options)) {
+				processEntry(entry);
 			}
 		}
 
-		for (auto& [stem, desc] : groups) {
+		for (auto& [key, desc] : groups) {
 			if (desc.primary.empty() && desc.audio.empty())
 				continue;
 			if (desc.mediaComposition.visualType == VisualType::None &&
 				desc.mediaComposition.audioType == AudioType::None)
 				continue;
-
 			out.push_back(std::move(desc));
 		}
 	}
@@ -146,7 +161,7 @@ namespace MediaFramework::FileResolver
 	// ===================================================================
 	// Public Resolve
 	// ===================================================================
-	std::vector<InternalMediaDescriptor> MediaFileResolver::Resolve(const std::filesystem::path& path)
+	std::vector<InternalMediaDescriptor> MediaFileResolver::Resolve(const std::filesystem::path& path, bool recursive = false)
 	{
 		std::vector<InternalMediaDescriptor> result;
 
@@ -155,12 +170,12 @@ namespace MediaFramework::FileResolver
 
 		if (!std::filesystem::is_directory(path)) {
 			auto desc = BuildFromSingleFile(path);
-			if (!desc.primary.empty())  // filters out Unknown
+			if (!desc.primary.empty())
 				result.push_back(std::move(desc));
 			return result;
 		}
 
-		GroupDirectory(path, result);
+		GroupDirectory(path, result, recursive);
 		return result;
 	}
 }

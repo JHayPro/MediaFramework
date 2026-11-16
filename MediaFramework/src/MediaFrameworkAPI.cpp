@@ -28,8 +28,6 @@ extern "C" MF_Result MF_CreateDecoder(
         return MF_Result::InvalidArgument;
     }
 
-    std::scoped_lock lock(g_videoMutex);
-
     uint64_t id = g_nextDecoderId.fetch_add(1ULL);
 	auto decPtr = std::make_unique<Decoder>();
 	Decoder& decoder = *decPtr;
@@ -69,42 +67,49 @@ extern "C" MF_Result MF_CreateDecoder(
 		static_cast<uint32_t>(params->decoderComposition.visualType), 
 		static_cast<uint32_t>(params->decoderComposition.audioType));
 
-	 g_decoders[id] = std::move(decPtr);
-    *outDecoder = id;
+	 {
+		 std::scoped_lock lock(g_videoMutex);
+		 g_decoders[id] = std::move(decPtr);
+	 }
+	 *outDecoder = id;
     return MF_Result::Ok;
 }
 
 extern "C" MF_Result MF_DestroyDecoder(DecoderHandle decoder)
 {
-    std::scoped_lock lock(g_videoMutex);
+    std::unique_ptr<Decoder> owned;
+    {
+        std::scoped_lock lock(g_videoMutex);
 
-    Decoder* dec = GetDecoder(decoder);
-
-    if (!dec) {
-        return MF_Result::InvalidHandle;
-    }
-    
-    // Stop any playing media
-    if (dec->isPlaying.load()) {
-        StopDecoderPlayback(*dec);
-    }
-    
-    // Cleanup decoder process and resources
-    ShutdownDecoder(*dec);
-    CleanupDecoderSharedMemory(*dec);
-
-    // Destroy associated media instances
-    std::vector<MediaInstanceHandle> toDestroy;
-    for (const auto& mediaInstance : g_mediaInstances) {
-        if (decoder == mediaInstance.second.decoderHandle) {
-            toDestroy.push_back(mediaInstance.first);
+        Decoder* dec = GetDecoder(decoder);
+        if (!dec) {
+            return MF_Result::InvalidHandle;
         }
+
+        // Stop any playing media
+        if (dec->isPlaying.load()) {
+            StopDecoderPlayback(*dec);
+        }
+
+        // Destroy associated media instances
+        std::vector<MediaInstanceHandle> toDestroy;
+        for (const auto& mediaInstance : g_mediaInstances) {
+            if (decoder == mediaInstance.second.decoderHandle) {
+                toDestroy.push_back(mediaInstance.first);
+            }
+        }
+        for (const auto& id : toDestroy) {
+            DestroyMediaInstance_Internal(id);
+        }
+
+        auto it = g_decoders.find(decoder);
+        owned = std::move(it->second);
+        g_decoders.erase(it);
     }
-    for (const auto& id : toDestroy) {
-        DestroyMediaInstance_Internal(id);
-    }
-    
-    g_decoders.erase(decoder);
+
+    ShutdownDecoder(*owned);
+    CleanupDecoderSharedMemory(*owned);
+
     logger::info("Destroyed decoder {}", decoder);
     return MF_Result::Ok;
 }
@@ -481,6 +486,7 @@ extern "C" const char* MF_GetLastParseError()
 
 extern "C" MF_Result MF_DiscoverMedia(
 	const char* path,
+    bool recursive,
 	MediaDescriptor* outDescriptors,
 	uint32_t maxDescriptors,
 	uint32_t* outCount)
@@ -492,7 +498,7 @@ extern "C" MF_Result MF_DiscoverMedia(
 		std::filesystem::path fsPath(path);
 		MediaFramework::FileResolver::MediaFileResolver resolver;
 
-		auto internal = resolver.Resolve(fsPath);
+		auto internal = resolver.Resolve(fsPath, recursive);
 
 		uint32_t written = 0;
 		for (const auto& i : internal) {

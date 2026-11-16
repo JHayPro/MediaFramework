@@ -12,6 +12,7 @@ void MediaFrameworkShaderFXTarget::AppendShaderFXInfos(
     RE::BSTArray<RE::UIShaderFXInfo>& a_colorFXInfos,
     RE::BSTArray<RE::UIShaderFXInfo>& a_backgroundFXInfos)
 {
+    {
     std::scoped_lock lock(g_videoMutex);
 
     // Add video quads for all active PreUI instances
@@ -39,8 +40,9 @@ void MediaFrameworkShaderFXTarget::AppendShaderFXInfos(
         RE::UIShaderFXInfo quadInfo = CreateQuadForInstance(instance);
         a_backgroundFXInfos.push_back(quadInfo);
     }
-    
-    // Call base implementation to handle any Scaleform-based quads
+    }
+
+    // Must run without g_videoMutex: the base function is detoured by HookedAppendShaderFXInfos, which locks it again
     RE::BSGFxShaderFXTarget::AppendShaderFXInfos(a_colorFXInfos, a_backgroundFXInfos);
 }
 

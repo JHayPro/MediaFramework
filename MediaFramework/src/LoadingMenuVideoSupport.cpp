@@ -60,6 +60,8 @@ namespace LoadingMenuVideo
     // Engine Texture Management (Adapted from MediaFrameworkMenu::EnsureEngineTexture)
     // ==============================================
   
+    void ReleaseEngineTextureOnly();
+
     bool EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device)
     {
         // === ORIGINAL CODE KEPT EXACTLY AS-IS UNTIL HELPER ===
@@ -68,8 +70,12 @@ namespace LoadingMenuVideo
             return false;
         }
 
-        const uint32_t width = instance.mediaWidth;
-        const uint32_t height = instance.mediaHeight;
+        const uint32_t width = g_loadingMenuState.offscreenRenderer.GetWidth();
+        const uint32_t height = g_loadingMenuState.offscreenRenderer.GetHeight();
+        if (width == 0 || height == 0) {
+            logger::error("EnsureEngineTexture: offscreen target not ready");
+            return false;
+        }
 
         if (g_loadingMenuState.bsTexture && g_loadingMenuState.textureReady &&
             g_loadingMenuState.currentInstanceHandle == instance.id &&
@@ -77,10 +83,9 @@ namespace LoadingMenuVideo
             g_loadingMenuState.bsTexture->header.height == height) {
             return true;
         }
-        
-        CleanupEngineTexture();
 
-        // === NEW: use helper (exact same creation as original) ===
+        ReleaseEngineTextureOnly();
+
         g_loadingMenuState.helper.textureName = "LoadingMenuVideo";
         g_loadingMenuState.helper.holderPath  = "root1.FilterHolder_mc.Menu_mc";
 
@@ -88,14 +93,12 @@ namespace LoadingMenuVideo
             return false;
         }
 
-        // Sync legacy state (zero behavior change)
         g_loadingMenuState.bsTexture = g_loadingMenuState.helper.bsTexture;
         g_loadingMenuState.niTexture = g_loadingMenuState.helper.niTexture;
         g_loadingMenuState.engineTexture = g_loadingMenuState.helper.engineTexture;
         g_loadingMenuState.textureReady = true;
         g_loadingMenuState.currentInstanceHandle = instance.id;
 
-        // Original Invoke is now inside helper, but we kept the call site for safety
         if (g_loadingMenuState.loadingMenuPtr && g_loadingMenuState.loadingMenuPtr->uiMovie) {
             g_loadingMenuState.helper.BindAndNotify(g_loadingMenuState.loadingMenuPtr->uiMovie.get());
         }
@@ -129,48 +132,51 @@ namespace LoadingMenuVideo
 		g_loadingMenuState.helper.Update(ctx, instance.mediaTexture.Get());
     }
   
-    void CleanupEngineTexture()
-    {
-        // std::scoped_lock lock(g_loadingMenuMutex);
-        g_loadingMenuState.offscreenRenderer.Cleanup();
-        g_loadingMenuState.offscreenReady = false;
+	void ReleaseEngineTextureOnly()
+	{
+		g_loadingMenuState.helper.Cleanup();
+		g_loadingMenuState.externalTexture.ReleaseTexture(); // Cleanup texture binding
+		//g_loadingMenuState.niTexture.reset();
+		if (g_loadingMenuState.bsTexture) {
+			// Engine owns bsTexture, so don't delete, just release ref if needed
+			g_loadingMenuState.bsTexture = nullptr;
+		}
+		g_loadingMenuState.engineTexture.Reset();
+		g_loadingMenuState.textureReady = false;
+		g_loadingMenuState.currentInstanceHandle = 0;
+	}
 
-        g_loadingMenuState.helper.Cleanup();
-        g_loadingMenuState.externalTexture.ReleaseTexture(); // Cleanup texture binding
-        //g_loadingMenuState.niTexture.reset();
-        if (g_loadingMenuState.bsTexture) {
-            // Engine owns bsTexture, so don't delete, just release ref if needed
-            g_loadingMenuState.bsTexture = nullptr;
-        }
-        g_loadingMenuState.engineTexture.Reset();
-        g_loadingMenuState.textureReady = false;
-        g_loadingMenuState.currentInstanceHandle = 0;
-      
-        logger::debug("LoadingMenuVideo: Engine texture cleaned up");
-    }
-  
-    // ==============================================
-    // Helper Functions
-    // ==============================================
-  
-    bool ShouldRenderLoadingVideo()
-    {
-        //std::scoped_lock lock(g_videoMutex);
-      
-        // Check if we have an active loading video instance
-        for (auto& [handle, instance] : g_mediaInstances) {
+	void CleanupEngineTexture()
+	{
+		// std::scoped_lock lock(g_loadingMenuMutex);
+		g_loadingMenuState.offscreenRenderer.Cleanup();
+		g_loadingMenuState.offscreenReady = false;
+
+		ReleaseEngineTextureOnly();
+
+		logger::debug("LoadingMenuVideo: Engine texture cleaned up");
+	}
+
+	// ==============================================
+	// Helper Functions
+	// ==============================================
+
+	// Caller must hold g_videoMutex
+	bool ShouldRenderLoadingVideo()
+	{
+		// Check if we have an active loading video instance
+		for (auto& [handle, instance] : g_mediaInstances) {
 			if (instance.renderStage == RenderPipelineStage::MenuHook && instance.hookedMenu == HookedMenuName::LoadingMenu && instance.isActive.load()) {
-                return true;
-            }
-        }
-        return false;
-    }
-  
-    MediaInstance* GetActiveLoadingVideoInstance()
-    {
-        std::scoped_lock lock(g_videoMutex);
-      
-        for (auto& [handle, instance] : g_mediaInstances) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	// Caller must hold g_videoMutex
+	MediaInstance* GetActiveLoadingVideoInstance()
+	{
+		for (auto& [handle, instance] : g_mediaInstances) {
 			if (instance.renderStage == RenderPipelineStage::MenuHook && instance.hookedMenu == HookedMenuName::LoadingMenu && instance.isActive.load()) {
                 return &instance;
             }
@@ -182,7 +188,8 @@ namespace LoadingMenuVideo
     // Hooked Functions
     // ==============================================
   
-    void HookedAdvanceMovie(RE::IMenu* menu, float a_deltaTime, std::uint32_t a_currentTime)
+    // Caller must hold g_videoMutex. UI thread only: no D3D work here (see RenderLoadingVideoFrame)
+    static void UpdateLoadingVideoFrame(RE::IMenu* menu)
     {
         static uint64_t s_lastInstanceHandle = 0;
 
@@ -197,94 +204,63 @@ namespace LoadingMenuVideo
 
         if (instance && instance->isActive.load())
         {
-            try
-            {
-                std::scoped_lock lock(g_loadingMenuMutex);
+            g_loadingMenuState.loadingMenuPtr = menu;
+        }
+    }
 
-                g_loadingMenuState.loadingMenuPtr = menu;
-
-                auto renderer = RE::BSGraphics::RendererData::GetSingleton();
-                if (!renderer)
-                {
-                    OriginalAdvanceMovie(menu, a_deltaTime, a_currentTime);
-                    return;
-                }
-
-                ID3D11Device* device = reinterpret_cast<ID3D11Device*>(renderer->device);
-                ComPtr<ID3D11DeviceContext> ctx;
-                device->GetImmediateContext(ctx.GetAddressOf());
-
-                if (!device || !ctx)
-                {
-                    OriginalAdvanceMovie(menu, a_deltaTime, a_currentTime);
-                    return;
-                }
-
-                // === Ensure offscreen render target exists ===
-                if (!EnsureOffscreenTarget(device))
-                {
-                    OriginalAdvanceMovie(menu, a_deltaTime, a_currentTime);
-                    return;
-                }
-
-                // === IMAGE OR VIDEO ===
-                bool renderedSuccessfully = false;
-
-                if (instance->mediaComposition.visualType == VisualType::Image)
-                {
-                    if (EnsureImageTexture(device, instance->mediaPath, *instance))
-                    {
-                        renderedSuccessfully = g_loadingMenuState.offscreenRenderer.Render(
-                            ctx.Get(),
-                            *instance,
-                            16.0f / 9.0f
-                        );
-                    }
-                }
-                else
-                {
-                    auto decoderIt = g_decoders.find(instance->decoderHandle);
-                    if (decoderIt != g_decoders.end())
-                    {
-                        Decoder& decoder = *decoderIt->second;
-
-                        if (decoder.isPlaying.load() && decoder.isInitialized.load())
-                        {
-                            if (EnsureTexture(device, decoder, *instance))
-                            {
-                                UpdateTextureFromShared(ctx.Get(), decoder, *instance);
-
-                                renderedSuccessfully = g_loadingMenuState.offscreenRenderer.Render(
-                                    ctx.Get(),
-                                    *instance,
-                                    16.0f / 9.0f
-                                );
-                            }
-                        }
-                    }
-                }
-
-                // === Setup Scaleform side + Copy result ===
-                if (renderedSuccessfully)
-                {
-                    // This is still needed to create the BSGraphics::Texture + NiTexture
-                    if (EnsureEngineTexture(*instance, device))
-                    {
-                        // Now copy from our offscreen render target into the engine texture
-                        g_loadingMenuState.helper.Update(
-                            ctx.Get(),
-                            g_loadingMenuState.offscreenRenderer.GetTexture()
-                        );
-                    }
-                }
-            }
-            catch (const std::exception& e)
-            {
-                logger::error("LoadingMenuVideo: Exception in HookedAdvanceMovie: {}", e.what());
-            }
+    // Caller must hold g_videoMutex and be on the render thread (Present hook). This is the only place the
+    // immediate context is used for the loading video, so it never races the engine's own draws.
+    void RenderLoadingVideoFrame(ID3D11Device* device, ID3D11DeviceContext* ctx)
+    {
+        if (!device || !ctx) {
+            return;
         }
 
-        // Call original function
+        MediaInstance* instance = GetActiveLoadingVideoInstance();
+        if (!instance) {
+            return;
+        }
+
+        try
+        {
+            if (!EnsureOffscreenTarget(device)) {
+                return;
+            }
+
+            if (instance->mediaComposition.visualType != VisualType::Image) {
+                auto decoderIt = g_decoders.find(instance->decoderHandle);
+                if (decoderIt == g_decoders.end() ||
+                    !decoderIt->second->isPlaying.load() || !decoderIt->second->isInitialized.load()) {
+                    return;
+                }
+            }
+
+            if (!instance->srv) {
+                return;
+            }
+
+            if (!g_loadingMenuState.offscreenRenderer.Render(ctx, *instance, 16.0f / 9.0f)) {
+                return;
+            }
+
+            if (EnsureEngineTexture(*instance, device)) {
+                g_loadingMenuState.helper.Update(ctx, g_loadingMenuState.offscreenRenderer.GetTexture());
+            }
+        }
+        catch (const std::exception& e)
+        {
+            logger::error("LoadingMenuVideo: Exception in RenderLoadingVideoFrame: {}", e.what());
+        }
+    }
+
+    void HookedAdvanceMovie(RE::IMenu* menu, float a_deltaTime, std::uint32_t a_currentTime)
+    {
+        {
+            std::scoped_lock videoLock(g_videoMutex);
+            UpdateLoadingVideoFrame(menu);
+        }
+
+        // Call original outside the lock: it re-enters our AppendShaderFXInfos hook
         OriginalAdvanceMovie(menu, a_deltaTime, a_currentTime);
     }
   
@@ -294,46 +270,50 @@ namespace LoadingMenuVideo
         // Call original first
         OriginalAppendShaderFXInfos(target, colorFXInfos, backgroundFXInfos);
       
-        // Check if this is the loading menu's target and we should render
-        bool isLoadingMenuTarget = false;
-        {
-            std::scoped_lock lock(g_loadingMenuMutex);
-           // isLoadingMenuTarget = (target->uiMovie.get() == g_loadingMenuState.currentMenuMovie);
+		// Check if this is the loading menu's target and we should render
+		bool isLoadingMenuTarget = false;
+		{
+			std::scoped_lock lock(g_loadingMenuMutex);
+		   // isLoadingMenuTarget = (target->uiMovie.get() == g_loadingMenuState.currentMenuMovie);
 			isLoadingMenuTarget = true; // Don't think this is even false, guess we'll see
-        }
-      
-        if (isLoadingMenuTarget && ShouldRenderLoadingVideo()) {
-            try {
-                MediaInstance* instance = GetActiveLoadingVideoInstance();
-                if (!instance) {
-                    return;
-                }
-              
-                std::scoped_lock lock(g_videoMutex);
-                auto decoderIt = g_decoders.find(instance->decoderHandle);
-                if (decoderIt == g_decoders.end()) {
-                    return;
-                }
-              
-                Decoder& decoder = *decoderIt->second;
-                if (!decoder.isPlaying.load() || !decoder.isInitialized.load()) {
-                    return;
-                }
-              
+		}
+
+		if (isLoadingMenuTarget) {
+			try {
+				std::scoped_lock lock(g_videoMutex);
+				if (!ShouldRenderLoadingVideo()) {
+					return;
+				}
+
+				MediaInstance* instance = GetActiveLoadingVideoInstance();
+				if (!instance) {
+					return;
+				}
+
+				auto decoderIt = g_decoders.find(instance->decoderHandle);
+				if (decoderIt == g_decoders.end()) {
+					return;
+				}
+
+				Decoder& decoder = *decoderIt->second;
+				if (!decoder.isPlaying.load() || !decoder.isInitialized.load()) {
+					return;
+				}
+
 				if (!instance->srv || !instance->quadVB || !instance->mediaTexture) {
-                    return;
-                }
-              
-                RE::UIShaderFXInfo quadInfo = CreateQuadForInstance(*instance);
-                backgroundFXInfos.push_back(quadInfo);
-              
-                logger::trace("LoadingMenuVideo: Appended ShaderFX info for decoder {}", decoder.id);
-              
-            } catch (const std::exception& e) {
-                logger::error("LoadingMenuVideo: Exception in HookedAppendShaderFXInfos: {}", e.what());
-            }
-        }
-    }
+					return;
+				}
+
+				RE::UIShaderFXInfo quadInfo = CreateQuadForInstance(*instance);
+				backgroundFXInfos.push_back(quadInfo);
+
+				logger::trace("LoadingMenuVideo: Appended ShaderFX info for decoder {}", decoder.id);
+
+			} catch (const std::exception& e) {
+				logger::error("LoadingMenuVideo: Exception in HookedAppendShaderFXInfos: {}", e.what());
+			}
+		}
+	}
   
     // ==============================================
     // Hook Installation

@@ -17,7 +17,7 @@ bool MediaLoadScreensPapyrus::QueueMediaFileOrFolder(std::monostate, RE::BSScrip
 	MediaDescriptor descs[128]{};
 	uint32_t count = 0;
 
-	if (MF_DiscoverMedia(fullPath.string().c_str(), descs, 128, &count) != MF_Result::Ok || count == 0) {
+	if (MF_DiscoverMedia(fullPath.string().c_str(), false, descs, 128, &count) != MF_Result::Ok || count == 0) {
 		logger::warn("MF_DiscoverMedia was unsuccessful for {}", fullPath.string());
 	}
 

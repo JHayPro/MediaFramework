@@ -15,6 +15,27 @@ std::filesystem::path GetCurrentDLLPath() {
 	return "";
 }
 
+bool QueueGlobalMediaFolder()
+{
+	auto fullPath = parentMediaPath / "MediaLoadScreens_GlobalVideos";
+	if (fullPath.empty()) {
+		logger::info("MediaLoadScreens_GlobalVideos: empty path");
+	}
+
+	MediaDescriptor descs[128]{};
+	uint32_t count = 0;
+
+	if (MF_DiscoverMedia(fullPath.string().c_str(), true, descs, 128, &count) != MF_Result::Ok || count == 0) {
+		logger::warn("MF_DiscoverMedia was unsuccessful for {}", fullPath.string());
+	}
+
+	std::lock_guard<std::mutex> lock(g_mediaQueueMutex);
+	for (uint32_t i = 0; i < count; ++i) 
+		mediaQueue[0].emplace_back(LoadScreenMedia{ descs[i], LoadScreenMediaArgs{true , true} });
+
+	return true;
+}
+
 bool F4SEAPI Register(RE::BSScript::IVirtualMachine* a_vm)
 {
 	if (!a_vm) {
@@ -107,6 +128,8 @@ F4SE_EXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* const a_f4se
 	auto dllParentPath = fullPath.parent_path();
 	parentIniPath = dllParentPath.string() + "\\" + Version::PROJECT.data() + ".ini";
 	parentMediaPath = dllParentPath.string() + "\\MediaFramework_Media\\MediaLoadScreens\\";
+
+	QueueGlobalMediaFolder();
 
 	logger::info("Plugin loaded successfully");
 

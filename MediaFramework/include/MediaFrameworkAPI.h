@@ -272,6 +272,7 @@ extern "C"
 
 	MF_API MF_Result MF_DiscoverMedia(
 		const char* path,
+        bool recursive,
 		MediaDescriptor* outDescriptors,
 		uint32_t maxDescriptors,
 		uint32_t* outCount);

@@ -248,8 +248,8 @@ public:
 // ============================================================================
 class AudioCallback : public IXAudio2VoiceCallback {
 public:
-    std::queue<size_t>* freeQueue{ nullptr };
-    std::mutex* freeQueueMutex{ nullptr };
+    std::queue<size_t> freeQueue;
+    std::mutex freeQueueMutex;
     std::atomic<int> pendingBuffers{ 0 };
 
     void STDMETHODCALLTYPE OnVoiceProcessingPassStart(UINT32) override {}
@@ -258,12 +258,10 @@ public:
     void STDMETHODCALLTYPE OnBufferStart(void*) override {}
 
     void STDMETHODCALLTYPE OnBufferEnd(void* pContext) override {
-        if (pContext && freeQueue && freeQueueMutex) {
-            size_t idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(pContext));
-            {
-                std::lock_guard<std::mutex> lock(*freeQueueMutex);
-                freeQueue->push(idx);
-            }
+        size_t idx = static_cast<size_t>(reinterpret_cast<uintptr_t>(pContext));
+        {
+            std::lock_guard<std::mutex> lock(freeQueueMutex);
+            freeQueue.push(idx);
         }
         pendingBuffers.fetch_sub(1, std::memory_order_relaxed);
     }
@@ -826,9 +824,19 @@ public:
         return callback.pendingBuffers.load(std::memory_order_relaxed);
     }
 
-    void SetFreeQueue(std::queue<size_t>* q, std::mutex* mtx) {
-        callback.freeQueue = q;
-        callback.freeQueueMutex = mtx;
+    std::queue<size_t>& FreeQueue() { return callback.freeQueue; }
+    std::mutex& FreeQueueMutex() { return callback.freeQueueMutex; }
+
+    void StopAndDrain(std::chrono::milliseconds timeout = std::chrono::milliseconds(500)) {
+        Stop();
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        while (callback.pendingBuffers.load(std::memory_order_acquire) > 0 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (callback.pendingBuffers.load(std::memory_order_acquire) > 0) {
+            Logger::Info("Timed out waiting for XAudio2 to release buffers");
+        }
     }
 };
 
@@ -846,14 +854,20 @@ class AudioPlaybackLoop {
     bool shouldStop{ false };
 
     std::vector<std::vector<float>> activeBuffers;
-    std::queue<size_t> freeIndices;
+    std::queue<size_t>& freeIndices;
+    std::mutex& freeQueueMutex;
     uint32_t noProgressCount{ 0 };
 
-    std::mutex freeQueueMutex;
+    bool HasFreeBuffer() {
+        std::lock_guard<std::mutex> lock(freeQueueMutex);
+        return !freeIndices.empty();
+    }
 
 public:
     AudioPlaybackLoop(SharedAudioControl* h, AudioDecoder& d, Audio3DEngine& ae, HeartbeatMonitor& hb, bool loopAudio)
-        : header(h), decoder(d), audioEngine(ae), heartbeat(hb), loop(loopAudio) {
+        : header(h), decoder(d), audioEngine(ae), heartbeat(hb), loop(loopAudio),
+          freeIndices(ae.FreeQueue()), freeQueueMutex(ae.FreeQueueMutex()) {
+        audioEngine.StopAndDrain();
         samplesPerBuffer = (decoder.GetSampleRate() * AUDIO_BUFFER_SIZE_MS) / 1000;
 
         activeBuffers.resize(AUDIO_BUFFER_COUNT * 2);
@@ -861,15 +875,20 @@ public:
             buf.reserve(samplesPerBuffer * decoder.GetChannels() * 2);
         }
 
-        for (size_t i = 0; i < activeBuffers.size(); ++i) {
+        {
             std::lock_guard<std::mutex> lock(freeQueueMutex);
-            freeIndices.push(i);
+            freeIndices = {};
+            for (size_t i = 0; i < activeBuffers.size(); ++i) {
+                freeIndices.push(i);
+            }
         }
-
-        audioEngine.SetFreeQueue(&freeIndices, &freeQueueMutex);
 
         Logger::Info("Audio playback configured: " + std::to_string(samplesPerBuffer) +
             " samples per buffer, Loop: " + (loop ? "YES" : "NO"));
+    }
+
+    ~AudioPlaybackLoop() {
+        audioEngine.StopAndDrain();
     }
 
     void Stop() { shouldStop = true; }
@@ -889,7 +908,7 @@ public:
         // Prime the queue
         int primedBuffers = 0;
         noProgressCount = 0;
-        while (primedBuffers < AUDIO_BUFFER_COUNT && !header->shouldExit && !shouldStop && !freeIndices.empty()) {
+        while (primedBuffers < AUDIO_BUFFER_COUNT && !header->shouldExit && !shouldStop && HasFreeBuffer()) {
             heartbeat.MaybeUpdate();
 
             // Check for stop command
@@ -910,7 +929,7 @@ public:
                 accumulatedSamples.insert(accumulatedSamples.end(), samples.begin(), samples.end());
                 noProgressCount = 0;
 
-                while (accumulatedSamples.size() >= samplesPerBuffer * decoder.GetChannels() && !freeIndices.empty()) {
+                while (accumulatedSamples.size() >= samplesPerBuffer * decoder.GetChannels() && HasFreeBuffer()) {
                     size_t bufIndex;
                     {
                         std::lock_guard<std::mutex> lock(freeQueueMutex);
@@ -949,7 +968,7 @@ public:
 
             case AudioDecoder::DecodeResult::NeedMoreData:
                 noProgressCount++;
-                if (noProgressCount > 10 && !accumulatedSamples.empty() && !freeIndices.empty()) {
+                if (noProgressCount > 10 && !accumulatedSamples.empty() && HasFreeBuffer()) {
                     size_t bufIndex;
                     {
                         std::lock_guard<std::mutex> lock(freeQueueMutex);
@@ -976,7 +995,7 @@ public:
                 continue;
 
             case AudioDecoder::DecodeResult::EndOfFile:
-                if (!accumulatedSamples.empty() && !freeIndices.empty()) {
+                if (!accumulatedSamples.empty() && HasFreeBuffer()) {
                     size_t bufIndex;
                     {
                         std::lock_guard<std::mutex> lock(freeQueueMutex);
@@ -1045,7 +1064,7 @@ public:
                 break;
             }
 
-            while (audioEngine.GetQueuedBufferCount() < AUDIO_BUFFER_COUNT && !freeIndices.empty()) {
+            while (audioEngine.GetQueuedBufferCount() < AUDIO_BUFFER_COUNT && HasFreeBuffer()) {
                 std::vector<float> samples;
                 auto result = decoder.DecodeNextFrame(samples);
 
@@ -1054,7 +1073,7 @@ public:
                     accumulatedSamples.insert(accumulatedSamples.end(), samples.begin(), samples.end());
                     noProgressCount = 0;
 
-                    while (accumulatedSamples.size() >= samplesPerBuffer * decoder.GetChannels() && !freeIndices.empty()) {
+                    while (accumulatedSamples.size() >= samplesPerBuffer * decoder.GetChannels() && HasFreeBuffer()) {
                         size_t bufIndex;
                         {
                             std::lock_guard<std::mutex> lock(freeQueueMutex);
@@ -1081,7 +1100,7 @@ public:
 
                 case AudioDecoder::DecodeResult::NeedMoreData:
                     noProgressCount++;
-                    if (noProgressCount > 10 && !accumulatedSamples.empty() && !freeIndices.empty()) {
+                    if (noProgressCount > 10 && !accumulatedSamples.empty() && HasFreeBuffer()) {
                         size_t bufIndex;
                         {
                             std::lock_guard<std::mutex> lock(freeQueueMutex);
@@ -1107,7 +1126,7 @@ public:
                     continue;
 
                 case AudioDecoder::DecodeResult::EndOfFile:
-                    if (!accumulatedSamples.empty() && !freeIndices.empty()) {
+                    if (!accumulatedSamples.empty() && HasFreeBuffer()) {
                         size_t bufIndex;
                         {
                             std::lock_guard<std::mutex> lock(freeQueueMutex);

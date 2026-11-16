@@ -255,25 +255,14 @@ bool StopDecoderPlayback(Decoder& decoder)
     
     decoder.videoHeader->isReady = 0;
     
-    // Clear texture
-    auto renderer = RE::BSGraphics::RendererData::GetSingleton();
-    if (renderer && renderer->device) {
-		// ===== IMAGE PATH =====
-		// Find which instance is using this decoder to get the path
+	{
 		auto instIt = g_mediaInstances.find(decoder.currentInstanceHandle);
 		if (instIt == g_mediaInstances.end()) {
 			logger::info("could not find instance for decoder {}", decoder.id);
 			return false;
 		}
-		MediaInstance& instance = instIt->second;
-
-        ComPtr<ID3D11DeviceContext> ctx;
-        ID3D11Device* device = reinterpret_cast<ID3D11Device*>(renderer->device);
-        device->GetImmediateContext(ctx.GetAddressOf());
-        if (ctx) {
-			ClearTextureToBlack(ctx.Get(), instance);
-        }
-    }
+		instIt->second.pendingClear.store(true);
+	}
     
     // Call callback if registered
     if (decoder.currentInstanceHandle != 0) {

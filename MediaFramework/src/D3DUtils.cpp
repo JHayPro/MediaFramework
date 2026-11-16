@@ -167,6 +167,10 @@ bool EnsureTexture(ID3D11Device* device, Decoder& decoder, MediaInstance& instan
 	instance.mediaWidth = (instance.mediaComposition.visualType == VisualType::Image) ? instance.mediaWidth : decoder.videoHeader->width;
 	instance.mediaHeight = (instance.mediaComposition.visualType == VisualType::Image) ? instance.mediaHeight : decoder.videoHeader->height;
 
+	if (!instance.mediaWidth || !instance.mediaHeight) {
+		return false;
+	}
+
 	instance.srv.Reset();
 	instance.mediaTexture.Reset();
 
@@ -243,6 +247,10 @@ void UpdateTextureFromShared(ID3D11DeviceContext* ctx, Decoder& decoder, MediaIn
 	}
 
 	if (!decoder.videoHeader) return; // Re-check after reads
+
+	if (decoder.videoHeader->width != instance.mediaWidth || decoder.videoHeader->height != instance.mediaHeight) {
+		return;
+	}
 
 	const uint32_t currentReadIndex = decoder.videoHeader->readIndex;
 	uint8_t* src = (currentReadIndex == 0) ? decoder.frameData0 : decoder.frameData1;

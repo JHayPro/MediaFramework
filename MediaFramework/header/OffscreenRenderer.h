@@ -21,6 +21,8 @@ public:
 
     ID3D11Texture2D* GetTexture() const { return offscreenTexture.Get(); }
     ID3D11ShaderResourceView* GetSRV() const { return offscreenSRV.Get(); }
+    uint32_t GetWidth() const { return width; }
+    uint32_t GetHeight() const { return height; }
 
     void Cleanup();
 

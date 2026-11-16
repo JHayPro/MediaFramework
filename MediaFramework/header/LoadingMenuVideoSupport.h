@@ -51,6 +51,7 @@ namespace LoadingMenuVideo
     bool EnsureOffscreenTarget(ID3D11Device* device);
     void UpdateEngineTexture(MediaInstance& instance, ID3D11DeviceContext* ctx);
     void CleanupEngineTexture();
+    void RenderLoadingVideoFrame(ID3D11Device* device, ID3D11DeviceContext* ctx);
 
     // Helper to check if we should render video on loading screen
     bool ShouldRenderLoadingVideo();

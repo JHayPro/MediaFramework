@@ -250,7 +250,8 @@ struct MediaInstance
     
     // State
     std::atomic<bool> isActive{ false };
-    
+    std::atomic<bool> pendingClear{ false };
+
     // Callback
     CallbackFunc finishedCallback{ nullptr };
     void* callbackUserData{ nullptr };
@@ -259,7 +260,8 @@ struct MediaInstance
     {
 		srv.Reset();
 		mediaTexture.Reset();
-        isActive.store(false);
+		isActive.store(false);
+		pendingClear.store(false);
 		finishedCallback = nullptr;
         callbackUserData = nullptr;
 		scaleMode = ScaleMode::Stretch;

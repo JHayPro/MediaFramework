@@ -73,7 +73,7 @@ public:
                     MediaDescriptor descs[256]{};
                     uint32_t count = 0;
 
-                    if (MF_DiscoverMedia(folder.c_str(), descs, 256, &count) != MF_Result::Ok || count == 0) {
+                    if (MF_DiscoverMedia(folder.c_str(), false, descs, 256, &count) != MF_Result::Ok || count == 0) {
                         logger::warn("VideoOverlay: No media found via discovery in {}", folder);
                         return;
                     }

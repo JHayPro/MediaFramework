@@ -5,6 +5,7 @@
 #include "SharedMemoryUtils.h"
 #include "MediaFrameworkMenu.h"
 #include "Globals.h"
+#include "LoadingMenuVideoSupport.h"
 
 /**
  * @brief Render videos at TextureSwap/Post stages ONLY
@@ -252,10 +253,14 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
 
         // Update ALL decoder textures
 		for (auto& [id, instance] : g_mediaInstances) {
+			if (instance.pendingClear.exchange(false)) {
+				ClearTextureToBlack(ctx.Get(), instance);
+			}
+
 			Decoder* decoder;
 			if (instance.mediaComposition.visualType == VisualType::Video) {
 				decoder = GetDecoder(instance.decoderHandle);
-				if (!decoder->isPlaying.load() || !decoder->isInitialized.load()) {
+				if (!decoder || !decoder->isPlaying.load() || !decoder->isInitialized.load()) {
 					continue;
 				} 
 			} else {
@@ -311,6 +316,8 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
 				}
 			}
 		}
+
+        LoadingMenuVideo::RenderLoadingVideoFrame(device.Get(), ctx.Get());
 
         // Render TextureSwap and Post stages via direct D3D11
         RenderVideosAtStage(RenderPipelineStage::TextureSwap, ctx.Get());
