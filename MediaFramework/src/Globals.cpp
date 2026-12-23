@@ -81,6 +81,13 @@ float4 PSMain(PSIn IN) : SV_Target
 {
     float4 videoColor = tex0.Sample(samp0, IN.uv);
 
+    // Fit: UVs outside the video are the letterbox/pillarbox bars (sampler clamps, so mask them explicitly)
+    if (scaleMode == 0 &&
+        (IN.uv.x < -0.0005 || IN.uv.x > 1.0005 || IN.uv.y < -0.0005 || IN.uv.y > 1.0005))
+    {
+        videoColor = float4(0.0f, 0.0f, 0.0f, 1.0f);
+    }
+
     float fadeFactor = 1.0f;
 
     // === Smooth fade in ===

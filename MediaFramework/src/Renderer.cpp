@@ -317,7 +317,7 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
 			}
 		}
 
-        LoadingMenuVideo::RenderLoadingVideoFrame(device.Get(), ctx.Get());
+        LoadingMenuVideo::RenderLoadingVideoFrame(device.Get(), ctx.Get(), swapChain);
 
         // Render TextureSwap and Post stages via direct D3D11
         RenderVideosAtStage(RenderPipelineStage::TextureSwap, ctx.Get());

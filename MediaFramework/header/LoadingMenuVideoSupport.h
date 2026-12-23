@@ -26,7 +26,14 @@ namespace LoadingMenuVideo
 
         OffscreenRenderer offscreenRenderer;
         bool offscreenReady = false;
-        
+
+        // Visible stage area in UI coordinates, cached from the menu's movie on the UI thread (guarded by g_videoMutex)
+        float stageLeft = 0.0f;
+        float stageTop = 0.0f;
+        float stageRight = 1920.0f;
+        float stageBottom = 1080.0f;
+        const void* layoutMovie = nullptr; // Movie whose texture holder was last sized to the stage rect
+
         void Reset()
         {
             loadingMenuPtr = nullptr;
@@ -48,10 +55,10 @@ namespace LoadingMenuVideo
     
     // Engine texture management (similar to MediaFrameworkMenu)
     bool EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device);
-    bool EnsureOffscreenTarget(ID3D11Device* device);
+    bool EnsureOffscreenTarget(ID3D11Device* device, float targetAspect);
     void UpdateEngineTexture(MediaInstance& instance, ID3D11DeviceContext* ctx);
     void CleanupEngineTexture();
-    void RenderLoadingVideoFrame(ID3D11Device* device, ID3D11DeviceContext* ctx);
+    void RenderLoadingVideoFrame(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* swapChain);
 
     // Helper to check if we should render video on loading screen
     bool ShouldRenderLoadingVideo();

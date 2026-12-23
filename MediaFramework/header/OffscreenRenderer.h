@@ -16,8 +16,9 @@ public:
     bool Ensure(ID3D11Device* device, uint32_t width, uint32_t height);
 
     // Renders the MediaInstance into the offscreen texture using the custom HLSL shader
-    // overrideTargetAspect: pass > 0 to force a specific aspect (e.g. 16.0f/9.0f for LoadingMenu)
-    bool Render(ID3D11DeviceContext* ctx, MediaInstance& instance, float overrideTargetAspect = 0.0f);
+    // targetAspect: aspect (w/h) of the on-screen area the result will be shown in; <= 0 uses the target's own aspect
+    // scaleMode: how the media is fitted to that aspect
+    bool Render(ID3D11DeviceContext* ctx, MediaInstance& instance, float targetAspect, ScaleMode scaleMode);
 
     ID3D11Texture2D* GetTexture() const { return offscreenTexture.Get(); }
     ID3D11ShaderResourceView* GetSRV() const { return offscreenSRV.Get(); }

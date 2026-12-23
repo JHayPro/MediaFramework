@@ -62,7 +62,7 @@ bool OffscreenRenderer::Ensure(ID3D11Device* device, uint32_t w, uint32_t h)
     return true;
 }
 
-bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, MediaInstance& instance, float overrideTargetAspect)
+bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, MediaInstance& instance, float targetAspect, ScaleMode scaleMode)
 {
     if (!ctx || !offscreenRTV || !instance.srv)
     {
@@ -93,32 +93,32 @@ bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, MediaInstance& instance
         ? static_cast<float>(instance.mediaWidth) / static_cast<float>(instance.mediaHeight)
         : 1.0f;
 
-    float targetAspect = (overrideTargetAspect > 0.0f)
-        ? overrideTargetAspect
-        : (static_cast<float>(width) / static_cast<float>(height));
+    if (targetAspect <= 0.0f)
+        targetAspect = static_cast<float>(width) / static_cast<float>(height);
 
     auto now = GetTickCountMilliseconds();
     float currentPlaybackTime = static_cast<float>(now - instance.startTime) / 1000.0f;
 
+    // Must match the VideoParams cbuffer in kEmbeddedHLSL (and Renderer.cpp)
     struct alignas(16) CBData {
         float     mediaAspect;
         float     targetAspect;
         uint32_t  scaleMode;
         float     fadeInSeconds;
-        float     fadeOutSeconds;
         float     fadeColor[4];
+        float     fadeOutSeconds;
         float     currentTime;
         float     duration;
-        uint32_t  pad[5];
+        uint32_t  pad;
     };
 
     CBData cb{};
     cb.mediaAspect = mediaAspect;
     cb.targetAspect = targetAspect;
-    cb.scaleMode = static_cast<uint32_t>(instance.scaleMode);
+    cb.scaleMode = static_cast<uint32_t>(scaleMode);
     cb.fadeInSeconds = instance.fadeParams.fadeInSeconds;
-    cb.fadeOutSeconds = instance.fadeParams.fadeOutSeconds;
     memcpy(cb.fadeColor, instance.fadeParams.color, sizeof(cb.fadeColor));
+    cb.fadeOutSeconds = instance.fadeParams.fadeOutSeconds;
     cb.currentTime = currentPlaybackTime;
     cb.duration = 10000.0f;
 

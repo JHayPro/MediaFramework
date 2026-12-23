@@ -15,22 +15,26 @@ namespace LoadingMenuVideo
   
     using AppendShaderFXInfos_t = void (*)(RE::BSGFxShaderFXTarget*, RE::BSTArray<RE::UIShaderFXInfo>& colorFXInfos, RE::BSTArray<RE::UIShaderFXInfo>& backgroundFXInfos);
     AppendShaderFXInfos_t OriginalAppendShaderFXInfos = nullptr;
-    // Copied from MediaFrameworkMenu.cpp (static for use here)
+    // Height of the offscreen target; width follows the screen aspect
+    static constexpr uint32_t kOffscreenHeight = 1080;
+
+    // Caller must hold g_videoMutex
     static RE::NiRect<float> CalculateUIRect(const MediaInstance& instance)
     {
-        constexpr float UI_WIDTH = 1920.0f;
-        constexpr float UI_HEIGHT = 1080.0f;
-       
+        const auto& s = g_loadingMenuState;
+        const float stageW = s.stageRight - s.stageLeft;
+        const float stageH = s.stageBottom - s.stageTop;
+
         if (instance.renderMode == RenderMode::Fullscreen) {
-            return RE::NiRect<float>(0.0f, 0.0f, UI_WIDTH, UI_HEIGHT);
+            return RE::NiRect<float>(s.stageLeft, s.stageTop, s.stageRight, s.stageBottom);
         }
-       
+
         // Normalized coords → logical UI coords
-        float left = instance.renderX * UI_WIDTH;
-        float top = instance.renderY * UI_HEIGHT;
-        float right = (instance.renderX + instance.renderW) * UI_WIDTH;
-        float bottom = (instance.renderY + instance.renderH) * UI_HEIGHT;
-       
+        float left = s.stageLeft + instance.renderX * stageW;
+        float top = s.stageTop + instance.renderY * stageH;
+        float right = s.stageLeft + (instance.renderX + instance.renderW) * stageW;
+        float bottom = s.stageTop + (instance.renderY + instance.renderH) * stageH;
+
         return RE::NiRect<float>(left, top, right, bottom);
     }
     static RE::UIShaderFXInfo CreateQuadForInstance(const MediaInstance& instance)
@@ -106,24 +110,37 @@ namespace LoadingMenuVideo
         return true;
     }
 
-    bool EnsureOffscreenTarget(ID3D11Device* device)
+    bool EnsureOffscreenTarget(ID3D11Device* device, float targetAspect)
     {
-        if (g_loadingMenuState.offscreenReady)
+        const uint32_t width = (std::max)(1u, static_cast<uint32_t>(std::lround(kOffscreenHeight * targetAspect)));
+        auto& offscreen = g_loadingMenuState.offscreenRenderer;
+
+        // Ensure() is a no-op when the size is unchanged and rebuilds the target on a resolution/aspect change
+        if (g_loadingMenuState.offscreenReady && offscreen.GetWidth() == width && offscreen.GetHeight() == kOffscreenHeight)
             return true;
 
-        // Create at 1920x1080 (16:9). You can change this later if needed.
-        constexpr uint32_t OFFSCREEN_WIDTH = 1920;
-        constexpr uint32_t OFFSCREEN_HEIGHT = 1080;
-
-        if (!g_loadingMenuState.offscreenRenderer.Ensure(device, OFFSCREEN_WIDTH, OFFSCREEN_HEIGHT))
+        if (!offscreen.Ensure(device, width, kOffscreenHeight))
         {
             logger::error("LoadingMenuVideo: Failed to create offscreen render target");
+            g_loadingMenuState.offscreenReady = false;
             return false;
         }
 
         g_loadingMenuState.offscreenReady = true;
-        logger::info("LoadingMenuVideo: Offscreen render target created ({}x{})",
-            OFFSCREEN_WIDTH, OFFSCREEN_HEIGHT);
+        logger::info("LoadingMenuVideo: Offscreen render target created ({}x{}, aspect {:.3f})",
+            width, kOffscreenHeight, targetAspect);
+        return true;
+    }
+
+    static bool GetBackBufferAspect(IDXGISwapChain* swapChain, float& outAspect)
+    {
+        DXGI_SWAP_CHAIN_DESC desc{};
+        if (!swapChain || FAILED(swapChain->GetDesc(&desc)) ||
+            desc.BufferDesc.Width == 0 || desc.BufferDesc.Height == 0) {
+            return false;
+        }
+
+        outAspect = static_cast<float>(desc.BufferDesc.Width) / static_cast<float>(desc.BufferDesc.Height);
         return true;
     }
   
@@ -188,6 +205,37 @@ namespace LoadingMenuVideo
     // Hooked Functions
     // ==============================================
   
+    // LoadingMenu.swf loads img://LoadingMenuVideo into TextureHolder_mc and hardcodes the loader to 1920x1080
+    // (LoadingMenu.onTextureLoaded), which overshoots its 1280x720 stage. Scaling the holder clip (the loader's
+    // parent) onto the visible stage rect corrects that without touching the SWF.
+    static constexpr float kSwfVideoWidth = 1920.0f;
+    static constexpr float kSwfVideoHeight = 1080.0f;
+
+    static bool ApplyVideoLayout(RE::Scaleform::GFx::Movie* movie, const LoadingMenuState& s)
+    {
+        using RE::Scaleform::GFx::Value;
+
+        Value menuClip;
+        Value textureHolder;
+        if (!movie->GetVariable(&menuClip, "root1.FilterHolder_mc.Menu_mc") ||
+            !menuClip.GetMember("TextureHolder_mc", &textureHolder)) {
+            logger::warn("LoadingMenuVideo: TextureHolder_mc not found; video layout not applied");
+            return false;
+        }
+
+        const float scaleX = (s.stageRight - s.stageLeft) / kSwfVideoWidth;
+        const float scaleY = (s.stageBottom - s.stageTop) / kSwfVideoHeight;
+
+        textureHolder.SetMember("x", Value(static_cast<double>(s.stageLeft)));
+        textureHolder.SetMember("y", Value(static_cast<double>(s.stageTop)));
+        textureHolder.SetMember("scaleX", Value(static_cast<double>(scaleX)));
+        textureHolder.SetMember("scaleY", Value(static_cast<double>(scaleY)));
+
+        logger::info("LoadingMenuVideo: Applied video layout pos=({:.1f},{:.1f}) scale=({:.3f},{:.3f})",
+            s.stageLeft, s.stageTop, scaleX, scaleY);
+        return true;
+    }
+
     // Caller must hold g_videoMutex. UI thread only: no D3D work here (see RenderLoadingVideoFrame)
     static void UpdateLoadingVideoFrame(RE::IMenu* menu)
     {
@@ -205,12 +253,43 @@ namespace LoadingMenuVideo
         if (instance && instance->isActive.load())
         {
             g_loadingMenuState.loadingMenuPtr = menu;
+
+            // Cache here (menu is alive on the UI thread) so the append hook never touches the movie
+            if (menu && menu->uiMovie)
+            {
+                auto& s = g_loadingMenuState;
+                bool rectChanged = false;
+
+                const auto visible = menu->uiMovie->GetVisibleFrameRect();
+                if (visible.x2 > visible.x1 && visible.y2 > visible.y1)
+                {
+                    rectChanged = s.stageLeft != visible.x1 || s.stageTop != visible.y1 ||
+                                  s.stageRight != visible.x2 || s.stageBottom != visible.y2;
+                    if (rectChanged)
+                    {
+                        s.stageLeft = visible.x1;
+                        s.stageTop = visible.y1;
+                        s.stageRight = visible.x2;
+                        s.stageBottom = visible.y2;
+                        logger::info("LoadingMenuVideo: Visible stage rect ({:.1f},{:.1f})-({:.1f},{:.1f})",
+                            visible.x1, visible.y1, visible.x2, visible.y2);
+                    }
+                }
+
+                // Each loading screen is a new movie; the SWF resets the holder, so re-apply per movie or on resize
+                if (rectChanged || s.layoutMovie != menu->uiMovie.get())
+                {
+                    if (ApplyVideoLayout(menu->uiMovie.get(), s)) {
+                        s.layoutMovie = menu->uiMovie.get();
+                    }
+                }
+            }
         }
     }
 
     // Caller must hold g_videoMutex and be on the render thread (Present hook). This is the only place the
     // immediate context is used for the loading video, so it never races the engine's own draws.
-    void RenderLoadingVideoFrame(ID3D11Device* device, ID3D11DeviceContext* ctx)
+    void RenderLoadingVideoFrame(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* swapChain)
     {
         if (!device || !ctx) {
             return;
@@ -223,7 +302,11 @@ namespace LoadingMenuVideo
 
         try
         {
-            if (!EnsureOffscreenTarget(device)) {
+            // The quad covers the whole visible stage, which is the whole screen, so the screen aspect is the target aspect
+            float targetAspect = 16.0f / 9.0f;
+            GetBackBufferAspect(swapChain, targetAspect);
+
+            if (!EnsureOffscreenTarget(device, targetAspect)) {
                 return;
             }
 
@@ -239,7 +322,7 @@ namespace LoadingMenuVideo
                 return;
             }
 
-            if (!g_loadingMenuState.offscreenRenderer.Render(ctx, *instance, 16.0f / 9.0f)) {
+            if (!g_loadingMenuState.offscreenRenderer.Render(ctx, *instance, targetAspect, instance->scaleMode)) {
                 return;
             }
 
