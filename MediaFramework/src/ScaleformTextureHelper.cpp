@@ -106,7 +106,7 @@ bool ScaleformTextureHelper::CreateBSGraphicsTexture(ID3D11Device* device, uint3
         0
     );
 
-    if (!bsTexture->srv || !bsTexture->texture) {
+    if (!bsTexture->srView || !bsTexture->texture) {
         logger::error("ScaleformTextureHelper: LoadTextureData failed");
         return false;
     }
@@ -134,13 +134,13 @@ bool ScaleformTextureHelper::CreateNiWrapper()
     return true;
 }
 
-bool ScaleformTextureHelper::BindAndNotify(RE::Scaleform::GFx::Movie* movie)
+bool ScaleformTextureHelper::BindAndNotify(Scaleform::GFx::Movie* movie)
 {
     if (!movie || holderPath.empty()) return false;
 
-    RE::Scaleform::GFx::Value holder;
+    Scaleform::GFx::Value holder;
     if (movie->GetVariable(&holder, holderPath.c_str())) {
-        RE::Scaleform::GFx::Value result;
+        Scaleform::GFx::Value result;
         bool success = holder.Invoke("onVideoTextureReady", &result, nullptr, 0);
         if (success) {
             logger::info("ScaleformTextureHelper: Notified {}->onVideoTextureReady", holderPath);

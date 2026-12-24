@@ -1,6 +1,0 @@
-{
-    kind = "vsxmake",
-    modes = "debug,release",
-    archs = "x64",
-    outputdir = [[build\VisualStudio]]
-}

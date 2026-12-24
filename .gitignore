@@ -1,5 +1,7 @@
 # Build artifacts
 build/
+build-*/
+.xmake/
 .vscode/
 .vs/
 .idea/

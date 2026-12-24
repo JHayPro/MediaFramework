@@ -1,0 +1,11 @@
+#pragma once
+
+namespace Version
+{
+    inline constexpr std::size_t MAJOR = ${MF_MAJOR};
+    inline constexpr std::size_t MINOR = ${MF_MINOR};
+    inline constexpr std::size_t PATCH = ${MF_PATCH};
+    inline constexpr auto VERSION = "${MF_MAJOR}.${MF_MINOR}.${MF_PATCH}";
+    inline constexpr auto PROJECT = "${MF_PROJECT}"sv;
+    inline constexpr auto AUTHOR = "Hudd"sv;
+}

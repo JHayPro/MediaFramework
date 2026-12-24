@@ -211,9 +211,9 @@ namespace LoadingMenuVideo
     static constexpr float kSwfVideoWidth = 1920.0f;
     static constexpr float kSwfVideoHeight = 1080.0f;
 
-    static bool ApplyVideoLayout(RE::Scaleform::GFx::Movie* movie, const LoadingMenuState& s)
+    static bool ApplyVideoLayout(Scaleform::GFx::Movie* movie, const LoadingMenuState& s)
     {
-        using RE::Scaleform::GFx::Value;
+        using Scaleform::GFx::Value;
 
         Value menuClip;
         Value textureHolder;

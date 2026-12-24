@@ -10,6 +10,7 @@
 #include <d3dcompiler.h>
 #include <DirectXTex.h>
 #include <wrl.h>
+#include <spdlog/spdlog.h>
 #ifdef NDEBUG
 #	include <spdlog/sinks/basic_file_sink.h>
 #else
@@ -21,7 +22,7 @@
 
 #pragma warning(pop)
 
-namespace logger = F4SE::log;
+namespace logger = spdlog;
 
 using namespace std::literals;
 

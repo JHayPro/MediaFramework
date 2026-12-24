@@ -144,7 +144,7 @@ RE::UI_MESSAGE_RESULTS MediaFrameworkMenu::ProcessMessage(RE::UIMessage& a_messa
 void MediaFrameworkMenu::CreateMovieAndShaderTarget(EngineTextureCache& cache)
 {
     // Load SWF movie
-    RE::Scaleform::GFx::Movie::ScaleModeType scaleMode = RE::Scaleform::GFx::Movie::ScaleModeType::kShowAll;
+    Scaleform::GFx::Movie::ScaleModeType scaleMode = Scaleform::GFx::Movie::ScaleModeType::kShowAll;
     float bgAlpha = 0.0f;  // Transparent
 
     bool loaded = RE::BSScaleformManager::GetSingleton()->LoadMovie(
@@ -191,13 +191,13 @@ bool MediaFrameworkMenu::BindTextureToScaleform(EngineTextureCache& cache)
     }
     
     // Step 5: Notify SWF that texture is ready
-	RE::Scaleform::GFx::Value holder;
+	Scaleform::GFx::Value holder;
 	if (this->uiMovie->GetVariable(&holder, cache.menuObjPath)) {
 
 		auto holderType = holder.GetType();
 		logger::info("Holder type: {}", static_cast<int>(holderType));
 
-		RE::Scaleform::GFx::Value result;
+		Scaleform::GFx::Value result;
 		bool bResult = holder.Invoke("onVideoTextureReady", &result);
 		if (bResult) {
 			logger::info("Notified SWF MediaFrameworkHolder that texture is ready");

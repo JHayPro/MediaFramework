@@ -17,7 +17,7 @@ namespace LoadingMenuVideo
 		RE::NiPointer<RE::NiTexture> niTexture;
 		RE::BSGraphics::Texture* bsTexture = nullptr;
         ComPtr<ID3D11Texture2D> engineTexture;
-		RE::Scaleform::Ptr<RE::Scaleform::GFx::Movie> currentMenuMovie = nullptr;
+		Scaleform::Ptr<Scaleform::GFx::Movie> currentMenuMovie = nullptr;
         
         ScaleformTextureHelper helper;
 

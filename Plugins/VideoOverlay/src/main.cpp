@@ -9,53 +9,30 @@ F4SE_EXPORT bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface* a_f4se, F4
 	a_info->name = Version::PROJECT.data();
 	a_info->version = Version::MAJOR;
 
-#ifndef NDEBUG
-	auto sink = std::make_shared<spdlog::sinks::msvc_sink_mt>();
-#else
-	auto path = logger::log_directory();
-	if (!path) {
-		return false;
-	}
-
-	*path /= fmt::format(FMT_STRING("{}.log"), Version::PROJECT);
-	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
-#endif
-
-	auto log = std::make_shared<spdlog::logger>("global log"s, std::move(sink));
-
-#ifndef NDEBUG
-	log->set_level(spdlog::level::trace);
-#else
-	log->set_level(spdlog::level::info);
-	log->flush_on(spdlog::level::warn);
-#endif
-
-	spdlog::set_default_logger(std::move(log));
-	spdlog::set_pattern("%g(%#): [%^%l%$] %v"s);
-
-	logger::info(FMT_STRING("=== {} v{}.{}.{} ==="), Version::PROJECT, Version::MAJOR, Version::MINOR, Version::PATCH);
-
 	if (a_f4se->IsEditor()) {
 		logger::critical("loaded in editor");
 		return false;
 	}
 
 	const auto ver = a_f4se->RuntimeVersion();
-	if ((REL::Module::IsF4() && ver < F4SE::RUNTIME_1_10_163) || REL::Module::IsVR()) {
-		logger::critical("unsupported runtime v{}, isVR{}", ver.string(), REL::Module::IsVR());
+	if (ver != F4SE::RUNTIME_1_10_163) {
+		logger::critical("unsupported runtime v{}", ver.string());
 		return false;
 	}
 
 	logger::info("{}: Query successful", Version::PROJECT);
 
-	F4SE::AllocTrampoline(32 * 8);
 	return true;
 }
 
 /** @brief F4SE plugin load entry point. */
 F4SE_EXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* const a_f4se)
 {
-    F4SE::Init(a_f4se);
+    if (a_f4se->IsEditor() || a_f4se->RuntimeVersion() != F4SE::RUNTIME_1_10_163) {
+        logger::critical("unsupported editor or runtime v{}", a_f4se->RuntimeVersion().string());
+        return false;
+    }
+    F4SE::Init(a_f4se, { .trampoline = true, .trampolineSize = 32 * 8 });
 
     const auto messaging = F4SE::GetMessagingInterface();
     if (!messaging) {

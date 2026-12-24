@@ -21,7 +21,7 @@ struct ScaleformTextureHelper
     void Update(ID3D11DeviceContext* ctx, ID3D11Texture2D* sourceTexture);
     void Cleanup();
 
-	bool BindAndNotify(RE::Scaleform::GFx::Movie* movie);  // only if holderPath is set
+	bool BindAndNotify(Scaleform::GFx::Movie* movie);  // only if holderPath is set
 
 private:
     bool CreateBSGraphicsTexture(ID3D11Device* device, uint32_t w, uint32_t h);
