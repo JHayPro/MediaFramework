@@ -41,6 +41,7 @@ Debug:
 ```powershell
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
+xmake f -m debug -y
 xmake project -k vsxmake -m "debug" -y -a x64 build\VisualStudio
 xmake
 ```
