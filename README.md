@@ -7,21 +7,21 @@ Release:
 ```bash
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
-xmake f -m release -y
-xmake
+xmake f -m release -a x64 -y
+xmake -r
 ```
 
 Debug:
 ```bash
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
-xmake f -m debug -y
-xmake
+xmake f -m debug -a x64 -y
+xmake -r
 ```
 
-## Open in Visual Studio
+## Build in Visual Studio
 
-Generate an xmake-backed Visual Studio solution from the repository root:
+Generate and build an xmake-backed Visual Studio solution:
 
 ```powershell
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
@@ -33,17 +33,18 @@ Release:
 ```powershell
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
+xmake f -m release -a x64 -y
 xmake project -k vsxmake -m "release" -y -a x64 build\VisualStudio
-xmake
+xmake -r
 ```
 
 Debug:
 ```powershell
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
-xmake f -m debug -y
+xmake f -m debug -a x64 -y
 xmake project -k vsxmake -m "debug" -y -a x64 build\VisualStudio
-xmake
+xmake -r
 ```
 
 License: Source-available. Redistribution of the mod or modified versions is not permitted without permission.
