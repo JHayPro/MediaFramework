@@ -1,0 +1,15 @@
+{
+    packages = {
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\s\spdlog\v1.16.0\eca85f31a5d64a2e908810df28e4a565]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\d\directxtex\2025.07\a10cfc77151f4c9187b9c13dd2425cb4]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\m\minhook\v1.3.4\8d1933065d794b5cb1b80ca9e3c479b1]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\n\nasm\2.16.03\a21bbd6e91e3451bb2fbb65664f020c8]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\m\msys2-base\2026.06.11\6cf10a31f914423c85cb5df78d6557fa]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\m\msys2\latest\1d85ed84d91b4927a0561702e48974b7]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\f\ffmpeg\7.1\a09b5db0ed124f6d89d074d88138c967]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\s\spdlog\v1.16.0\1053dccb2da94316b3bef3cb1db15374]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\d\directxtex\2025.07\192d7b76da2b4a22ba51bb34ac536f14]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\m\minhook\v1.3.4\8d05c08468c74988ab277784c71fd71a]],
+        [[C:\Users\Dudel\AppData\Local\.xmake\packages\f\ffmpeg\7.1\d0e1058248e94cb1a37a233df3aafccf]]
+    }
+}
