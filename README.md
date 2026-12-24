@@ -34,6 +34,7 @@ Release:
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
 xmake project -k vsxmake -m "release" -y -a x64 build\VisualStudio
+xmake
 ```
 
 Debug:
@@ -41,6 +42,7 @@ Debug:
 git clone --recurse-submodules https://github.com/JHayPro/MediaFramework
 cd MediaFramework
 xmake project -k vsxmake -m "debug" -y -a x64 build\VisualStudio
+xmake
 ```
 
 License: Source-available. Redistribution of the mod or modified versions is not permitted without permission.
