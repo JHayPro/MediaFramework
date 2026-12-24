@@ -1,4 +1,4 @@
 [submodule "external/CommonLibF4"]
 	path = external/CommonLibF4
 	url = https://github.com/JHayPro/CommonLibF4
-	branch = xmake-mediaframework
+	branch = DM-FO4-Texture-Signatures
