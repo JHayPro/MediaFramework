@@ -1,4 +1,4 @@
-includes("external/commonlibf4-xmake")
+includes("external/commonlibf4")
 
 for _, name in ipairs({"commonlibf4", "commonlib-shared", "dearmoddingui-api", "api-header-checks"}) do
     target(name, function()

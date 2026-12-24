@@ -1,6 +1,3 @@
-[submodule "external/commonlibf4-xmake"]
-	path = external/commonlibf4-xmake
-	url = https://github.com/JHayPro/CommonLibF4
 [submodule "external/CommonLibF4"]
 	path = external/CommonLibF4
 	url = https://github.com/JHayPro/CommonLibF4
