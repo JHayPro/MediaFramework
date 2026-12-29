@@ -3,11 +3,11 @@
 #include "D3DUtils.h"
 #include "SharedMemoryUtils.h"
 #include "Globals.h"
+#include "VideoQuad.h"
 
 namespace LoadingMenuVideo
 {
     LoadingMenuState& g_loadingMenuState = *new LoadingMenuState();
-    std::mutex g_loadingMenuMutex;
   
     // Hook targets
     using AdvanceMovie_t = void (*)(RE::IMenu* menu, float a_deltaTime, std::uint64_t a_currentTime);
@@ -18,115 +18,64 @@ namespace LoadingMenuVideo
     // Height of the offscreen target; width follows the screen aspect
     static constexpr uint32_t kOffscreenHeight = 1080;
 
-    // Caller must hold g_videoMutex
-    static RE::NiRect<float> CalculateUIRect(const MediaInstance& instance)
-    {
-        const auto& s = g_loadingMenuState;
-        const float stageW = s.stageRight - s.stageLeft;
-        const float stageH = s.stageBottom - s.stageTop;
-
-        if (instance.renderMode == RenderMode::Fullscreen) {
-            return RE::NiRect<float>(s.stageLeft, s.stageTop, s.stageRight, s.stageBottom);
-        }
-
-        // Normalized coords → logical UI coords
-        float left = s.stageLeft + instance.renderX * stageW;
-        float top = s.stageTop + instance.renderY * stageH;
-        float right = s.stageLeft + (instance.renderX + instance.renderW) * stageW;
-        float bottom = s.stageTop + (instance.renderY + instance.renderH) * stageH;
-
-        return RE::NiRect<float>(left, top, right, bottom);
-    }
-    static RE::UIShaderFXInfo CreateQuadForInstance(const MediaInstance& instance)
-    {
-        RE::UIShaderFXInfo info{};
-        // Position in UI space (1920x1080)
-        auto rect = CalculateUIRect(instance);
-        info.renderQuad.left = rect.left;
-        info.renderQuad.top = rect.top;
-        info.renderQuad.right = rect.right;
-        info.renderQuad.bottom = rect.bottom;
-        // Shader configuration
-        info.shaderFX.backgroundQuad.left = 0.0f;
-        info.shaderFX.backgroundQuad.top = 0.0f;
-        info.shaderFX.backgroundQuad.right = 1.0f;
-        info.shaderFX.backgroundQuad.bottom = 1.0f;
-        // No tint, full brightness
-        info.shaderFX.backgroundColor = RE::NiColorA(1.0f, 1.0f, 1.0f, 1.0f);
-        info.shaderFX.colorMultipliers = RE::NiColorA(1.0f, 1.0f, 1.0f, 1.0f);
-        info.shaderFX.colorBrightness = 1.0f;
-        using Flags = RE::UIShaderColors::Flags;
-        info.shaderFX.enabledStates = Flags::kBackgroundQuad;
-        return info;
-    }
-  
     // ==============================================
-    // Engine Texture Management (Adapted from MediaFrameworkMenu::EnsureEngineTexture)
+    // Engine Texture Management
     // ==============================================
-  
-    void ReleaseEngineTextureOnly();
 
-    bool EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device)
+    static void ReleaseEngineTexture()
     {
-        // === ORIGINAL CODE KEPT EXACTLY AS-IS UNTIL HELPER ===
-        if (!device) {
-            logger::error("EnsureEngineTexture: null device");
-            return false;
-        }
+        g_loadingMenuState.texture.Cleanup();
+        g_loadingMenuState.currentInstanceHandle = 0;
+    }
 
-        const uint32_t width = g_loadingMenuState.offscreenRenderer.GetWidth();
-        const uint32_t height = g_loadingMenuState.offscreenRenderer.GetHeight();
+    static bool EnsureEngineTexture(const MediaInstance& instance, ID3D11Device* device)
+    {
+        auto& s = g_loadingMenuState;
+        const uint32_t width = s.offscreenRenderer.GetWidth();
+        const uint32_t height = s.offscreenRenderer.GetHeight();
         if (width == 0 || height == 0) {
             logger::error("EnsureEngineTexture: offscreen target not ready");
             return false;
         }
 
-        if (g_loadingMenuState.bsTexture && g_loadingMenuState.textureReady &&
-            g_loadingMenuState.currentInstanceHandle == instance.id &&
-            g_loadingMenuState.bsTexture->header.width == width &&
-            g_loadingMenuState.bsTexture->header.height == height) {
+        if (s.texture.textureReady && s.currentInstanceHandle == instance.id &&
+            s.texture.width == width && s.texture.height == height) {
             return true;
         }
 
-        ReleaseEngineTextureOnly();
+        ReleaseEngineTexture();
 
-        g_loadingMenuState.helper.textureName = "LoadingMenuVideo";
-        g_loadingMenuState.helper.holderPath  = "root1.FilterHolder_mc.Menu_mc";
+        s.texture.textureName = "LoadingMenuVideo";
+        s.texture.holderPath  = "root1.FilterHolder_mc.Menu_mc";
 
-        if (!g_loadingMenuState.helper.Ensure(device, width, height)) {
+        if (!s.texture.Ensure(device, width, height)) {
             return false;
         }
 
-        g_loadingMenuState.bsTexture = g_loadingMenuState.helper.bsTexture;
-        g_loadingMenuState.niTexture = g_loadingMenuState.helper.niTexture;
-        g_loadingMenuState.engineTexture = g_loadingMenuState.helper.engineTexture;
-        g_loadingMenuState.textureReady = true;
-        g_loadingMenuState.currentInstanceHandle = instance.id;
+        s.currentInstanceHandle = instance.id;
 
-        if (g_loadingMenuState.loadingMenuPtr && g_loadingMenuState.loadingMenuPtr->uiMovie) {
-            g_loadingMenuState.helper.BindAndNotify(g_loadingMenuState.loadingMenuPtr->uiMovie.get());
+        if (s.loadingMenuPtr && s.loadingMenuPtr->uiMovie) {
+            s.texture.BindAndNotify(s.loadingMenuPtr->uiMovie.get());
         }
 
         return true;
     }
 
-    bool EnsureOffscreenTarget(ID3D11Device* device, float targetAspect)
+    static bool EnsureOffscreenTarget(ID3D11Device* device, float targetAspect)
     {
         const uint32_t width = (std::max)(1u, static_cast<uint32_t>(std::lround(kOffscreenHeight * targetAspect)));
         auto& offscreen = g_loadingMenuState.offscreenRenderer;
 
-        // Ensure() is a no-op when the size is unchanged and rebuilds the target on a resolution/aspect change
-        if (g_loadingMenuState.offscreenReady && offscreen.GetWidth() == width && offscreen.GetHeight() == kOffscreenHeight)
+        if (offscreen.GetWidth() == width && offscreen.GetHeight() == kOffscreenHeight)
             return true;
 
+        // Rebuilds the target on a resolution/aspect change
         if (!offscreen.Ensure(device, width, kOffscreenHeight))
         {
             logger::error("LoadingMenuVideo: Failed to create offscreen render target");
-            g_loadingMenuState.offscreenReady = false;
             return false;
         }
 
-        g_loadingMenuState.offscreenReady = true;
         logger::info("LoadingMenuVideo: Offscreen render target created ({}x{}, aspect {:.3f})",
             width, kOffscreenHeight, targetAspect);
         return true;
@@ -143,58 +92,19 @@ namespace LoadingMenuVideo
         outAspect = static_cast<float>(desc.BufferDesc.Width) / static_cast<float>(desc.BufferDesc.Height);
         return true;
     }
-  
-    void UpdateEngineTexture(MediaInstance& instance, ID3D11DeviceContext* ctx)
+
+    void CleanupEngineTexture()
     {
-		g_loadingMenuState.helper.Update(ctx, instance.mediaTexture.Get());
+        g_loadingMenuState.offscreenRenderer.Cleanup();
+        ReleaseEngineTexture();
+        logger::debug("LoadingMenuVideo: Engine texture cleaned up");
     }
-  
-	void ReleaseEngineTextureOnly()
-	{
-		g_loadingMenuState.helper.Cleanup();
-		g_loadingMenuState.externalTexture.ReleaseTexture(); // Cleanup texture binding
-		//g_loadingMenuState.niTexture.reset();
-		if (g_loadingMenuState.bsTexture) {
-			// Engine owns bsTexture, so don't delete, just release ref if needed
-			g_loadingMenuState.bsTexture = nullptr;
-		}
-		g_loadingMenuState.engineTexture.Reset();
-		g_loadingMenuState.textureReady = false;
-		g_loadingMenuState.currentInstanceHandle = 0;
-	}
 
-	void CleanupEngineTexture()
-	{
-		// std::scoped_lock lock(g_loadingMenuMutex);
-		g_loadingMenuState.offscreenRenderer.Cleanup();
-		g_loadingMenuState.offscreenReady = false;
-
-		ReleaseEngineTextureOnly();
-
-		logger::debug("LoadingMenuVideo: Engine texture cleaned up");
-	}
-
-	// ==============================================
-	// Helper Functions
-	// ==============================================
-
-	// Caller must hold g_videoMutex
-	bool ShouldRenderLoadingVideo()
-	{
-		// Check if we have an active loading video instance
-		for (auto& [handle, instance] : g_mediaInstances) {
-			if (instance.renderStage == RenderPipelineStage::MenuHook && instance.hookedMenu == HookedMenuName::LoadingMenu && instance.isActive.load()) {
-				return true;
-			}
-		}
-		return false;
-	}
-
-	// Caller must hold g_videoMutex
-	MediaInstance* GetActiveLoadingVideoInstance()
-	{
-		for (auto& [handle, instance] : g_mediaInstances) {
-			if (instance.renderStage == RenderPipelineStage::MenuHook && instance.hookedMenu == HookedMenuName::LoadingMenu && instance.isActive.load()) {
+    // Caller must hold g_videoMutex
+    static MediaInstance* GetActiveLoadingVideoInstance()
+    {
+        for (auto& [handle, instance] : g_mediaInstances) {
+            if (instance.renderStage == RenderPipelineStage::MenuHook && instance.hookedMenu == HookedMenuName::LoadingMenu && instance.isActive.load()) {
                 return &instance;
             }
         }
@@ -322,12 +232,12 @@ namespace LoadingMenuVideo
                 return;
             }
 
-            if (!g_loadingMenuState.offscreenRenderer.Render(ctx, *instance, targetAspect, instance->scaleMode)) {
+            if (!g_loadingMenuState.offscreenRenderer.Render(ctx, *instance, targetAspect)) {
                 return;
             }
 
             if (EnsureEngineTexture(*instance, device)) {
-                g_loadingMenuState.helper.Update(ctx, g_loadingMenuState.offscreenRenderer.GetTexture());
+                g_loadingMenuState.texture.Update(ctx, g_loadingMenuState.offscreenRenderer.GetTexture());
             }
         }
         catch (const std::exception& e)
@@ -347,56 +257,46 @@ namespace LoadingMenuVideo
         OriginalAdvanceMovie(menu, a_deltaTime, a_currentTime);
     }
   
+    // Also runs for MediaFrameworkMenu's shader target, which calls the base function
     void HookedAppendShaderFXInfos(RE::BSGFxShaderFXTarget* target, RE::BSTArray<RE::UIShaderFXInfo>& colorFXInfos, RE::BSTArray<RE::UIShaderFXInfo>& backgroundFXInfos)
     {
-		//TODO: REALLY NEED THIS TO NOT HOOK WHEN NOT IN LOAD SCREEN
+        //TODO: REALLY NEED THIS TO NOT HOOK WHEN NOT IN LOAD SCREEN
         // Call original first
         OriginalAppendShaderFXInfos(target, colorFXInfos, backgroundFXInfos);
-      
-		// Check if this is the loading menu's target and we should render
-		bool isLoadingMenuTarget = false;
-		{
-			std::scoped_lock lock(g_loadingMenuMutex);
-		   // isLoadingMenuTarget = (target->uiMovie.get() == g_loadingMenuState.currentMenuMovie);
-			isLoadingMenuTarget = true; // Don't think this is even false, guess we'll see
-		}
 
-		if (isLoadingMenuTarget) {
-			try {
-				std::scoped_lock lock(g_videoMutex);
-				if (!ShouldRenderLoadingVideo()) {
-					return;
-				}
+        try {
+            std::scoped_lock lock(g_videoMutex);
 
-				MediaInstance* instance = GetActiveLoadingVideoInstance();
-				if (!instance) {
-					return;
-				}
+            MediaInstance* instance = GetActiveLoadingVideoInstance();
+            if (!instance) {
+                return;
+            }
 
-				auto decoderIt = g_decoders.find(instance->decoderHandle);
-				if (decoderIt == g_decoders.end()) {
-					return;
-				}
+            auto decoderIt = g_decoders.find(instance->decoderHandle);
+            if (decoderIt == g_decoders.end()) {
+                return;
+            }
 
-				Decoder& decoder = *decoderIt->second;
-				if (!decoder.isPlaying.load() || !decoder.isInitialized.load()) {
-					return;
-				}
+            Decoder& decoder = *decoderIt->second;
+            if (!decoder.isPlaying.load() || !decoder.isInitialized.load()) {
+                return;
+            }
 
-				if (!instance->srv || !instance->quadVB || !instance->mediaTexture) {
-					return;
-				}
+            // TODO: quadVB is only created for TextureSwap/Post, so a MenuHook-only instance never gets the quad
+            if (!instance->srv || !instance->quadVB || !instance->mediaTexture) {
+                return;
+            }
 
-				RE::UIShaderFXInfo quadInfo = CreateQuadForInstance(*instance);
-				backgroundFXInfos.push_back(quadInfo);
+            const auto& s = g_loadingMenuState;
+            backgroundFXInfos.push_back(CreateShaderFXQuad(*instance,
+                { s.stageLeft, s.stageTop, s.stageRight, s.stageBottom }));
 
-				logger::trace("LoadingMenuVideo: Appended ShaderFX info for decoder {}", decoder.id);
+            logger::trace("LoadingMenuVideo: Appended ShaderFX info for decoder {}", decoder.id);
 
-			} catch (const std::exception& e) {
-				logger::error("LoadingMenuVideo: Exception in HookedAppendShaderFXInfos: {}", e.what());
-			}
-		}
-	}
+        } catch (const std::exception& e) {
+            logger::error("LoadingMenuVideo: Exception in HookedAppendShaderFXInfos: {}", e.what());
+        }
+    }
   
     // ==============================================
     // Hook Installation

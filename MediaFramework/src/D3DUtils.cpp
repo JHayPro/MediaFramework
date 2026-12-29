@@ -2,6 +2,36 @@
 #include "D3DUtils.h"
 #include "ImageLoader.h"
 
+// Prefers the external HLSL override, falling back to the embedded source
+static bool CompileVideoShader(const char* entry, const char* target, ComPtr<ID3DBlob>& blob)
+{
+	constexpr auto shaderPath = L"Data\\Shaders\\VideoQuad.hlsl";
+	ComPtr<ID3DBlob> errBlob;
+
+	if (GetFileAttributesW(shaderPath) != INVALID_FILE_ATTRIBUTES) {
+		HRESULT hr = D3DCompileFromFile(shaderPath, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
+			entry, target, 0, 0, blob.ReleaseAndGetAddressOf(), errBlob.ReleaseAndGetAddressOf());
+		if (SUCCEEDED(hr)) {
+			logger::debug("Compiled {} from external file", entry);
+			return true;
+		}
+		if (errBlob) {
+			logger::error("{} compile error: {}", entry, static_cast<const char*>(errBlob->GetBufferPointer()));
+		}
+	}
+
+	HRESULT hr = D3DCompile(kEmbeddedHLSL, strlen(kEmbeddedHLSL), nullptr, nullptr, nullptr,
+		entry, target, 0, 0, blob.ReleaseAndGetAddressOf(), errBlob.ReleaseAndGetAddressOf());
+	if (FAILED(hr)) {
+		if (errBlob) {
+			logger::error("Embedded {} error: {}", entry, static_cast<const char*>(errBlob->GetBufferPointer()));
+		}
+		return false;
+	}
+	logger::debug("Compiled {} from embedded HLSL", entry);
+	return true;
+}
+
 bool CompileShadersAndInputLayout(ID3D11Device* device)
 {
 	if (!device) {
@@ -19,58 +49,10 @@ bool CompileShadersAndInputLayout(ID3D11Device* device)
         return false;
     }
 
-	ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
-	bool compiledVS = false;
-	bool compiledPS = false;
-
-	// Try external HLSL first
-	constexpr auto shaderPath = L"Data\\Shaders\\VideoQuad.hlsl";
-	if (GetFileAttributesW(shaderPath) != INVALID_FILE_ATTRIBUTES) {
-		HRESULT hr = D3DCompileFromFile(shaderPath, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-			"VSMain", "vs_5_0", 0, 0, vsBlob.GetAddressOf(), errBlob.GetAddressOf());
-		if (SUCCEEDED(hr)) { 
-			compiledVS = true;
-			logger::debug("Compiled VS from external file");
-		} else if (errBlob) {
-			logger::error("VS compile error: {}", static_cast<const char*>(errBlob->GetBufferPointer()));
-		}
-	}
-
-	// Fallback to embedded
-	if (!compiledVS) {
-		HRESULT hr = D3DCompile(kEmbeddedHLSL, strlen(kEmbeddedHLSL), nullptr, nullptr, nullptr,
-			"VSMain", "vs_5_0", 0, 0, vsBlob.GetAddressOf(), errBlob.GetAddressOf());
-		if (FAILED(hr)) {
-			if (errBlob) {
-				logger::error("Embedded VS error: {}", static_cast<const char*>(errBlob->GetBufferPointer()));
-			}
-			return false;
-		} 
-		logger::debug("Compiled VS from embedded HLSL");
-	}
-
-	// Pixel shader (same pattern)
-	if (GetFileAttributesW(shaderPath) != INVALID_FILE_ATTRIBUTES) {
-		HRESULT hr = D3DCompileFromFile(shaderPath, nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE,
-			"PSMain", "ps_5_0", 0, 0, psBlob.GetAddressOf(), errBlob.GetAddressOf());
-		if (SUCCEEDED(hr)) {
-			compiledPS = true;
-			logger::debug("Compiled PS from external file");
-		} else if (errBlob) {
-			logger::error("PS compile error: {}", static_cast<const char*>(errBlob->GetBufferPointer()));
-		}
-	}
-
-	if (!compiledPS) {
-		HRESULT hr = D3DCompile(kEmbeddedHLSL, strlen(kEmbeddedHLSL), nullptr, nullptr, nullptr,
-			"PSMain", "ps_5_0", 0, 0, psBlob.GetAddressOf(), errBlob.GetAddressOf());
-		if (FAILED(hr)) {
-			if (errBlob) {
-				logger::error("Embedded PS error: {}", static_cast<const char*>(errBlob->GetBufferPointer()));
-			}
-			return false;
-		}
-		logger::debug("Compiled PS from embedded HLSL");
+	ComPtr<ID3DBlob> vsBlob, psBlob;
+	if (!CompileVideoShader("VSMain", "vs_5_0", vsBlob) ||
+		!CompileVideoShader("PSMain", "ps_5_0", psBlob)) {
+		return false;
 	}
 
 	// Create shaders

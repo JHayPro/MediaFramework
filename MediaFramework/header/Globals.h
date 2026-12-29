@@ -84,37 +84,6 @@ struct Decoder
 extern std::unordered_map<uint64_t, std::unique_ptr<Decoder>> g_decoders;
 extern std::atomic<uint64_t> g_nextDecoderId;
 
-/** @brief Engine-owned texture wrapper for ShaderFX rendering */
-struct EngineTextureCache
-{
-    // Texture resources
-    RE::NiPointer<RE::NiTexture> niTexture;
-    RE::BSGraphics::Texture* bsTexture{ nullptr };
-    uint32_t width{ 0 };
-    uint32_t height{ 0 };
-    bool needsRecreate{ true };
-    
-    // SWF/Scaleform integration
-    const char* menuName{ nullptr };
-    const char* menuObjPath{ nullptr };
-    RE::BSFixedString bsMenuName;
-    
-    // BSScaleformExternalTexture for img:// binding
-    RE::BSScaleformExternalTexture externalTexture;
-
-    ScaleformTextureHelper helper;
-    
-    void Reset() {
-        //niTexture.reset();
-        bsTexture = nullptr;  // Engine owns, don't delete
-        width = 0;
-        height = 0;
-        needsRecreate = true;
-        menuName = nullptr;
-        menuObjPath = nullptr;
-    }
-};
-
 /** @brief Lightweight media instance - just metadata, decoder does the work */
 struct MediaInstance
 {
@@ -153,8 +122,8 @@ struct MediaInstance
 	ComPtr<ID3D11Buffer> quadVB;
 	bool vbDirty{ true };
     
-    // Engine texture cache (for PreUI ShaderFX rendering)
-    EngineTextureCache engineTexture;
+    // Engine-owned texture the SWF displays (PreUI)
+    ScaleformTextureHelper engineTexture;
     
     // State
     std::atomic<bool> isActive{ false };
@@ -163,24 +132,6 @@ struct MediaInstance
     // Callback
     CallbackFunc finishedCallback{ nullptr };
     void* callbackUserData{ nullptr };
-    
-    void Reset()
-    {
-		srv.Reset();
-		mediaTexture.Reset();
-		isActive.store(false);
-		pendingClear.store(false);
-		finishedCallback = nullptr;
-        callbackUserData = nullptr;
-		scaleMode = ScaleMode::Stretch;
-        startFrame = -1;
-        loop = true;
-        volume = 1.0f;
-		mediaWidth = 0;
-		mediaHeight = 0;
-        renderStage = RenderPipelineStage::Post;
-        engineTexture.Reset();
-    }
 };
 
 extern std::atomic<uint64_t> g_preUIMenuRefCount;
@@ -229,8 +180,6 @@ struct Vertex
 	float pos[4];
 	float uv[2];
 };
-
-extern const Vertex kQuadVerts[6];
 
 static constexpr size_t SHM_SIZE = 48ULL * 1024ULL * 1024ULL;
 static constexpr size_t AUDIO_SHM_SIZE = 4096ULL;  // Small, just control data

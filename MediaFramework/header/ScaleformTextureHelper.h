@@ -8,7 +8,7 @@ struct ScaleformTextureHelper
     RE::BSGraphics::Texture* bsTexture = nullptr;
     RE::NiPointer<RE::NiTexture> niTexture;
     RE::BSScaleformExternalTexture externalTexture;
-    ComPtr<ID3D11Texture2D> engineTexture;   // used by MenuHook path
+    ComPtr<ID3D11Texture2D> engineTexture;   // D3D view of bsTexture, the copy target
     uint32_t width = 0;
     uint32_t height = 0;
     bool textureReady = false;

@@ -1,5 +1,6 @@
 // OffscreenRenderer.h (MediaFramework)
 #include "OffscreenRenderer.h"
+#include "VideoQuad.h"
 
 OffscreenRenderer::~OffscreenRenderer()
 {
@@ -62,7 +63,7 @@ bool OffscreenRenderer::Ensure(ID3D11Device* device, uint32_t w, uint32_t h)
     return true;
 }
 
-bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, MediaInstance& instance, float targetAspect, ScaleMode scaleMode)
+bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, const MediaInstance& instance, float targetAspect)
 {
     if (!ctx || !offscreenRTV || !instance.srv)
     {
@@ -88,84 +89,14 @@ bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, MediaInstance& instance
     float clearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
     ctx->ClearRenderTargetView(offscreenRTV.Get(), clearColor);
 
-    // === Build constant buffer data ===
-    float mediaAspect = (instance.mediaHeight > 0)
-        ? static_cast<float>(instance.mediaWidth) / static_cast<float>(instance.mediaHeight)
-        : 1.0f;
-
-    if (targetAspect <= 0.0f)
-        targetAspect = static_cast<float>(width) / static_cast<float>(height);
-
-    auto now = GetTickCountMilliseconds();
-    float currentPlaybackTime = static_cast<float>(now - instance.startTime) / 1000.0f;
-
-    // Must match the VideoParams cbuffer in kEmbeddedHLSL (and Renderer.cpp)
-    struct alignas(16) CBData {
-        float     mediaAspect;
-        float     targetAspect;
-        uint32_t  scaleMode;
-        float     fadeInSeconds;
-        float     fadeColor[4];
-        float     fadeOutSeconds;
-        float     currentTime;
-        float     duration;
-        uint32_t  pad;
-    };
-
-    CBData cb{};
-    cb.mediaAspect = mediaAspect;
-    cb.targetAspect = targetAspect;
-    cb.scaleMode = static_cast<uint32_t>(scaleMode);
-    cb.fadeInSeconds = instance.fadeParams.fadeInSeconds;
-    memcpy(cb.fadeColor, instance.fadeParams.color, sizeof(cb.fadeColor));
-    cb.fadeOutSeconds = instance.fadeParams.fadeOutSeconds;
-    cb.currentTime = currentPlaybackTime;
-    cb.duration = 10000.0f;
-
-    // Update constant buffer
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    if (SUCCEEDED(ctx->Map(g_resources.videoCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-    {
-        memcpy(mapped.pData, &cb, sizeof(cb));
-        ctx->Unmap(g_resources.videoCB.Get(), 0);
-    }
-
-    // Set shaders and resources
-    ctx->VSSetShader(g_resources.vs.Get(), nullptr, 0);
-    ctx->PSSetShader(g_resources.ps.Get(), nullptr, 0);
-    ctx->IASetInputLayout(g_resources.layout.Get());
-
-    ID3D11Buffer* cbs[] = { g_resources.videoCB.Get() };
-    ctx->VSSetConstantBuffers(0, 1, cbs);
-    ctx->PSSetConstantBuffers(0, 1, cbs);
-
-    ID3D11ShaderResourceView* srvs[] = { instance.srv.Get() };
-    ctx->PSSetShaderResources(0, 1, srvs);
-
-    ID3D11SamplerState* samps[] = { g_resources.sampler.Get() };
-    ctx->PSSetSamplers(0, 1, samps);
-
-    // === Vertex Buffer Handling ===
     ID3D11Buffer* vertexBufferToUse = instance.quadVB.Get();
 
     // If no quadVB exists (common in LoadingMenu), create a fullscreen one
     ComPtr<ID3D11Buffer> fullscreenVB;
     if (!vertexBufferToUse)
     {
-        // Create a simple fullscreen quad (NDC space)
-        struct Vertex {
-            float pos[4];
-            float uv[2];
-        };
-
-        Vertex verts[6] = {
-            { {-1.0f,  1.0f, 0.0f, 1.0f}, {0.0f, 0.0f} },
-            { { 1.0f,  1.0f, 0.0f, 1.0f}, {1.0f, 0.0f} },
-            { {-1.0f, -1.0f, 0.0f, 1.0f}, {0.0f, 1.0f} },
-            { {-1.0f, -1.0f, 0.0f, 1.0f}, {0.0f, 1.0f} },
-            { { 1.0f,  1.0f, 0.0f, 1.0f}, {1.0f, 0.0f} },
-            { { 1.0f, -1.0f, 0.0f, 1.0f}, {1.0f, 1.0f} },
-        };
+        Vertex verts[6];
+        WriteQuadVertices(verts, kNdcScreen);
 
         D3D11_BUFFER_DESC bd{};
         bd.Usage = D3D11_USAGE_IMMUTABLE;
@@ -188,13 +119,7 @@ bool OffscreenRenderer::Render(ID3D11DeviceContext* ctx, MediaInstance& instance
         vertexBufferToUse = fullscreenVB.Get();
     }
 
-    constexpr UINT stride = sizeof(float) * 6; // pos + uv
-    constexpr UINT offset = 0;
-    ID3D11Buffer* vbs[] = { vertexBufferToUse };
-    ctx->IASetVertexBuffers(0, 1, vbs, &stride, &offset);
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    ctx->Draw(6, 0);
+    DrawVideoQuad(ctx, instance, vertexBufferToUse, targetAspect);
 
     states.Restore(ctx);
     return true;

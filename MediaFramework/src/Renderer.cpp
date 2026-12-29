@@ -6,6 +6,7 @@
 #include "MediaFrameworkMenu.h"
 #include "Globals.h"
 #include "LoadingMenuVideoSupport.h"
+#include "VideoQuad.h"
 
 /**
  * @brief Render videos at TextureSwap/Post stages ONLY
@@ -29,34 +30,9 @@ void RenderVideosAtStage(RenderPipelineStage stage, ID3D11DeviceContext* ctx)
 			continue;
 		}
 
-		// Dont think this is needed?
-		//if (instance.mediaComposition.visualType == VisualType::Video){
-		//	auto decoderIt = g_decoders.find(instance.decoderHandle);
-		//	if (decoderIt == g_decoders.end()) {
-		//		continue;
-		//	}
-
-		//	Decoder& decoder = *decoderIt->second;
-
-		//	if (!decoder.isPlaying.load()) {
-		//		continue;
-		//	}
-
-		//	if (decoder.currentInstanceHandle != instanceId) {
-		//		continue;
-		//	}
-		//}
-
-        ID3D11ShaderResourceView* srv = nullptr;
-		srv = instance.srv.Get();
-		if (!srv) {
+		if (!instance.srv || instance.mediaWidth == 0 || instance.mediaHeight == 0) {
 			continue;
 		}
-
-        // Get dimensions (unified location)
-        if (instance.mediaWidth == 0 || instance.mediaHeight == 0) {
-            continue;
-        }
         
         // Update VB if needed
         if (instance.vbDirty || !instance.quadVB) {
@@ -77,29 +53,7 @@ void RenderVideosAtStage(RenderPipelineStage stage, ID3D11DeviceContext* ctx)
 
             D3D11_MAPPED_SUBRESOURCE msr{};
             if (SUCCEEDED(ctx->Map(instance.quadVB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &msr))) {
-                Vertex* verts = static_cast<Vertex*>(msr.pData);
-
-                float left   = -1.0f;
-                float right  =  1.0f;
-                float top    =  1.0f;
-                float bottom = -1.0f;
-
-                if (instance.renderMode == RenderMode::Window) {
-                    left   =  2.0f * instance.renderX - 1.0f;
-                    right  =  2.0f * (instance.renderX + instance.renderW) - 1.0f;
-                    top    =  1.0f - 2.0f * instance.renderY;
-                    bottom =  1.0f - 2.0f * (instance.renderY + instance.renderH);
-                }
-
-                // Always full target rectangle + UV 0-1.
-                // All Fit / Fill / Stretch logic lives in the shader now.
-                verts[0] = { {left,  top,    0.f, 1.f}, {0.f, 0.f} };
-                verts[1] = { {right, top,    0.f, 1.f}, {1.f, 0.f} };
-                verts[2] = { {left,  bottom, 0.f, 1.f}, {0.f, 1.f} };
-                verts[3] = verts[2];
-                verts[4] = verts[1];
-                verts[5] = { {right, bottom, 0.f, 1.f}, {1.f, 1.f} };
-
+                WriteQuadVertices(static_cast<Vertex*>(msr.pData), GetTargetRect(instance, kNdcScreen));
                 ctx->Unmap(instance.quadVB.Get(), 0);
                 instance.vbDirty = false;
             }
@@ -120,99 +74,23 @@ void RenderVideosAtStage(RenderPipelineStage stage, ID3D11DeviceContext* ctx)
         ctx->OMSetBlendState(g_resources.blend.Get(), clearBlend, 0xFFFFFFFF);
         ctx->RSSetState(g_resources.raster.Get());
         ctx->OMSetDepthStencilState(g_resources.depth.Get(), 0);
-        ctx->VSSetShader(g_resources.vs.Get(), nullptr, 0);
-        ctx->PSSetShader(g_resources.ps.Get(), nullptr, 0);
-        ctx->IASetInputLayout(g_resources.layout.Get());
-        
-        constexpr UINT stride = sizeof(Vertex);
-        constexpr UINT offset = 0;
-		ID3D11Buffer* vbs[] = { instance.quadVB.Get() };
-        ctx->IASetVertexBuffers(0, 1, vbs, &stride, &offset);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        
-        ID3D11ShaderResourceView* srvs[] = { instance.srv.Get() };
-        ctx->PSSetShaderResources(0, 1, srvs);
-        
-        ID3D11SamplerState* samps[] = { g_resources.sampler.Get() };
-        ctx->PSSetSamplers(0, 1, samps);
-        
-        if (g_resources.videoCB)
-        {
-            // Current viewport (for correct pixel aspect)
-            D3D11_VIEWPORT vp{};
-            UINT num = 1;
-            ctx->RSGetViewports(&num, &vp);
-            const float screenW = (vp.Width  > 0.f) ? vp.Width  : 1.f;
-            const float screenH = (vp.Height > 0.f) ? vp.Height : 1.f;
 
-            // Target rect in NDC
-            float left = -1.f, right = 1.f, top = 1.f, bottom = -1.f;
-            if (instance.renderMode == RenderMode::Window) {
-                left   =  2.f * instance.renderX - 1.f;
-                right  =  2.f * (instance.renderX + instance.renderW) - 1.f;
-                top    =  1.f - 2.f * instance.renderY;
-                bottom =  1.f - 2.f * (instance.renderY + instance.renderH);
-            }
+        // Current viewport (for correct pixel aspect)
+        D3D11_VIEWPORT vp{};
+        UINT num = 1;
+        ctx->RSGetViewports(&num, &vp);
+        const float screenW = (vp.Width  > 0.f) ? vp.Width  : 1.f;
+        const float screenH = (vp.Height > 0.f) ? vp.Height : 1.f;
 
-            const float ndcW = right - left;
-            const float ndcH = top - bottom;
-            const float targetAspect = (ndcW > 0.f && ndcH > 0.f)
-                ? (ndcW / ndcH) * (screenW / screenH)
-                : 1.f;
+        const QuadRect target = GetTargetRect(instance, kNdcScreen);
+        const float ndcW = target.right - target.left;
+        const float ndcH = target.top - target.bottom;
+        const float targetAspect = (ndcW > 0.f && ndcH > 0.f)
+            ? (ndcW / ndcH) * (screenW / screenH)
+            : 1.f;
 
-            const float mediaAspect = (instance.mediaHeight > 0)
-                ? static_cast<float>(instance.mediaWidth) / static_cast<float>(instance.mediaHeight)
-                : 1.f;
+        DrawVideoQuad(ctx, instance, instance.quadVB.Get(), targetAspect);
 
-            struct alignas(16) CBData {
-                float     mediaAspect;
-                float     targetAspect;
-                uint32_t  scaleMode;
-                float     fadeInSeconds;
-                float     fadeColor[4];
-                float     fadeOutSeconds;
-                float     currentTime;
-                float     duration;
-                uint32_t  pad;
-            };
-
-            auto now = GetTickCountMilliseconds();
-            float currentPlaybackTime = static_cast<float>(now - instance.startTime) / 1000;
-
-            CBData cb = {
-                mediaAspect,
-                targetAspect,
-                static_cast<uint32_t>(instance.scaleMode),
-
-                instance.fadeParams.fadeInSeconds,
-                {
-                    instance.fadeParams.color[0],
-                    instance.fadeParams.color[1],
-                    instance.fadeParams.color[2],
-                    instance.fadeParams.color[3]
-                },
-                instance.fadeParams.fadeOutSeconds,
-                currentPlaybackTime,
-                instance.duration,
-                0
-            };
-
-            D3D11_MAPPED_SUBRESOURCE mapped{};
-            if (SUCCEEDED(ctx->Map(g_resources.videoCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-                memcpy(mapped.pData, &cb, sizeof(cb));
-                ctx->Unmap(g_resources.videoCB.Get(), 0);
-            }
-
-            ID3D11Buffer* cbs[] = { g_resources.videoCB.Get() };
-            ctx->VSSetConstantBuffers(0, 1, cbs);
-            ctx->PSSetConstantBuffers(0, 1, cbs);
-        }
-
-        ctx->Draw(6, 0);
-        
-        ID3D11ShaderResourceView* nullSrv[1] = { nullptr };
-        ctx->PSSetShaderResources(0, 1, nullSrv);
-        
         states.Restore(ctx);
     }
 }
@@ -257,61 +135,33 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
 				ClearTextureToBlack(ctx.Get(), instance);
 			}
 
-			Decoder* decoder;
-			if (instance.mediaComposition.visualType == VisualType::Video) {
-				decoder = GetDecoder(instance.decoderHandle);
-				if (!decoder || !decoder->isPlaying.load() || !decoder->isInitialized.load()) {
-					continue;
-				} 
-			} else {
-				decoder = NULL;
-			}
-				
-
-			// Branch on media type
+			// PreUI textures are updated here; MenuHook ones by RenderLoadingVideoFrame
 			if (instance.mediaComposition.visualType == VisualType::Image) {
 				// Lazy load image texture (only loads once)
 				if (!EnsureImageTexture(device.Get(), instance.mediaPath, instance)) {
 					logger::warn("Failed to ensure image texture for instance {}", instance.id);
 					continue;
 				}
-            
-				// Handle PreUI stage
-				if (instance.renderStage == RenderPipelineStage::PreUI) {
-					if (menu) {
-						if (menu->EnsureEngineTexture(instance, device.Get())) {
-							menu->UpdateEngineTexture(instance, ctx.Get());
-						}
-					}
+
+				if (menu) {
+					menu->UpdateEngineTexture(instance, device.Get(), ctx.Get());
 				}
-				// MenuHook handled in LoadingMenu hooks
-			} else if (decoder != NULL) {
+			} else if (instance.mediaComposition.visualType == VisualType::Video) {
+				Decoder* decoder = GetDecoder(instance.decoderHandle);
+				if (!decoder || !decoder->isPlaying.load() || !decoder->isInitialized.load()) {
+					continue;
+				}
 				if (!decoder->videoHeader) {
 					logger::error("Decoder does not have a video header {}", decoder->id);
 					continue;
 				}
 
-				if (decoder->videoHeader && EnsureTexture(device.Get(), *decoder, instance)) {
-					// Update decoder texture from shared memory
+				if (EnsureTexture(device.Get(), *decoder, instance)) {
 					UpdateTextureFromShared(ctx.Get(), *decoder, instance);
-                
-					// Find which instance is using this decoder
-					auto instIt = g_mediaInstances.find(decoder->currentInstanceHandle);
-					if (instIt != g_mediaInstances.end()) {
-						MediaInstance& instance = instIt->second;
-                    
-						// Handle PreUI instance (existing code)
-						if (instance.renderStage == RenderPipelineStage::PreUI) {
-							if (menu) {
-								if (menu->EnsureEngineTexture(instance, device.Get())) {
-									menu->UpdateEngineTexture(instance, ctx.Get());
-								}
-							}
-						}
-						// Handle LoadingScreen instance
-						else if (instance.renderStage == RenderPipelineStage::MenuHook) {
-							// LoadingScreen texture updates handled in LoadingMenu::AdvanceMovie hook
-						}
+
+					MediaInstance* current = GetMediaInstance(decoder->currentInstanceHandle);
+					if (menu && current) {
+						menu->UpdateEngineTexture(*current, device.Get(), ctx.Get());
 					}
 				}
 			}

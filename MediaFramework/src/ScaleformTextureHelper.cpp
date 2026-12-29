@@ -43,12 +43,6 @@ bool ScaleformTextureHelper::Ensure(ID3D11Device* device, uint32_t w, uint32_t h
         return false;
     }
 
-    // Notify SWF if we have a movie and holderPath (this was the delicate part in both)
-    if (!holderPath.empty()) {
-        // We don't have the movie here - caller will call BindAndNotify manually if needed
-        // (this keeps the original delicate Invoke logic in the original classes)
-    }
-
     engineTexture = reinterpret_cast<ID3D11Texture2D*>(bsTexture->texture);
     width = w;
     height = h;
@@ -95,21 +89,35 @@ bool ScaleformTextureHelper::CreateBSGraphicsTexture(ID3D11Device* device, uint3
         return false;
     }
 
-    // Black init (exact same in both original files)
-    const uint32_t pixelCount = w * h;
-    std::vector<uint32_t> blackPixels(pixelCount, 0xFF000000);
+    // Create the D3D resources directly instead of using RE::BSGraphics::LoadTextureData: that queues to the
+    // engine's resource creator thread and waits, but the creator stalls while Present is running and we are
+    // called from the Present hook, so the two deadlock. ID3D11Device creation calls are thread safe.
+    const std::vector<uint32_t> blackPixels(static_cast<size_t>(w) * h, 0xFF000000);
 
-    RE::BSGraphics::LoadTextureData(
-        bsTexture,
-        reinterpret_cast<char*>(blackPixels.data()),
-        pixelCount * sizeof(uint32_t),
-        0
-    );
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = w;
+    desc.Height = h;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
 
-    if (!bsTexture->srView || !bsTexture->texture) {
-        logger::error("ScaleformTextureHelper: LoadTextureData failed");
+    const D3D11_SUBRESOURCE_DATA initData{ blackPixels.data(), w * static_cast<UINT>(sizeof(uint32_t)), 0 };
+
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11ShaderResourceView> srView;
+    if (FAILED(device->CreateTexture2D(&desc, &initData, texture.GetAddressOf())) ||
+        FAILED(device->CreateShaderResourceView(texture.Get(), nullptr, srView.GetAddressOf()))) {
+        logger::error("ScaleformTextureHelper: Failed to create {}x{} D3D texture", w, h);
         return false;
     }
+
+    // The engine texture takes over both references
+    bsTexture->texture = reinterpret_cast<decltype(bsTexture->texture)>(texture.Detach());
+    bsTexture->srView = reinterpret_cast<decltype(bsTexture->srView)>(srView.Detach());
+    bsTexture->pad3D[0] = std::byte{ 0 };  // Highest loaded mip, as LoadTextureData would leave it
     return true;
 }
 

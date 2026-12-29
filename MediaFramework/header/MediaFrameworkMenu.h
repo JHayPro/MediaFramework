@@ -16,10 +16,6 @@ public:
     void AppendShaderFXInfos(
         RE::BSTArray<RE::UIShaderFXInfo>& a_colorFXInfos,
         RE::BSTArray<RE::UIShaderFXInfo>& a_backgroundFXInfos) override;
-
-private:
-	RE::NiRect<float> CalculateUIRect(const MediaInstance& instance) const;
-    RE::UIShaderFXInfo CreateQuadForInstance(const MediaInstance& instance) const;
 };
 
 /**
@@ -37,12 +33,12 @@ public:
     static constexpr const char* MENU_NAME = "MediaFrameworkMenu";
     
     // Public for Renderer.cpp access
-    bool EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device);
-    void UpdateEngineTexture(MediaInstance& instance, ID3D11DeviceContext* ctx);
+    // Copies the instance's media into its engine texture; does nothing unless it renders at PreUI
+    void UpdateEngineTexture(MediaInstance& instance, ID3D11Device* device, ID3D11DeviceContext* ctx);
     
 private:
-    void CreateMovieAndShaderTarget(EngineTextureCache& cache);
-    bool BindTextureToScaleform(EngineTextureCache& cache);
+    bool EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device);
+    void CreateMovieAndShaderTarget();
     
     std::unique_ptr<MediaFrameworkShaderFXTarget> m_shaderTarget;
 };

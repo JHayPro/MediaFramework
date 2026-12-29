@@ -52,7 +52,6 @@ class AudioDecoder {
     std::string currentVideoPath;
 
     SharedAudioControl* header{ nullptr };
-    double lastPTS{ 0.0 };
 
 public:
     ~AudioDecoder() {
@@ -71,7 +70,6 @@ public:
         sampleRate = 0;
         channels = 0;
         currentVideoPath.clear();
-        lastPTS = 0.0;
     }
 
     bool IsInitialized() const { return formatCtx != nullptr; }
@@ -182,7 +180,6 @@ public:
         packet.reset(rawPacket);
 
         currentVideoPath = videoPath;
-        lastPTS = 0.0;
 
         Logger::Info(std::format("Audio decoder initialized: {}Hz, {} channels", sampleRate, channels));
         return true;
@@ -199,53 +196,24 @@ public:
                 return DecodeResult::Success;
             }
 
-            int max_out_samples = swr_get_out_samples(swrCtx.get(), frame->nb_samples);
-            if (max_out_samples < 0) {
-                SetError("swr_get_out_samples failed", max_out_samples);
-                return DecodeResult::Error;
-            }
-
-            outSamples.resize(max_out_samples * channels);
-
-            uint8_t* outputBuffer = reinterpret_cast<uint8_t*>(outSamples.data());
-            int converted = swr_convert(swrCtx.get(), &outputBuffer, max_out_samples,
-                const_cast<const uint8_t**>(frame->data), frame->nb_samples);
-
+            const int converted = Resample(outSamples, const_cast<const uint8_t**>(frame->data), frame->nb_samples);
             if (converted < 0) {
                 SetError("Failed to convert audio samples", converted);
                 return DecodeResult::Error;
             }
 
-            outSamples.resize(converted * channels);
-
             if (frame->pts != AV_NOPTS_VALUE) {
-                lastPTS = frame->pts * av_q2d(audioStream->time_base);
-                header->currentAudioPTS = lastPTS;
+                header->currentAudioPTS = frame->pts * av_q2d(audioStream->time_base);
             }
 
-            av_frame_unref(frame.get()); 
+            av_frame_unref(frame.get());
             return DecodeResult::Success;
         }
-        else if (ret == AVERROR(EAGAIN)) {
-            // Need more input
-        }
         else if (ret == AVERROR_EOF) {
-            int flush_samples = swr_get_out_samples(swrCtx.get(), 0);
-            if (flush_samples > 0) {
-                outSamples.resize(flush_samples * channels);
-                uint8_t* outputBuffer = reinterpret_cast<uint8_t*>(outSamples.data());
-                int converted = swr_convert(swrCtx.get(), &outputBuffer, flush_samples, nullptr, 0);
-                if (converted > 0) {
-                    outSamples.resize(converted * channels);
-                    return DecodeResult::Success;
-                }
-            }
-            return DecodeResult::EndOfFile;
+            // Drain whatever the resampler still holds
+            return Resample(outSamples, nullptr, 0) > 0 ? DecodeResult::Success : DecodeResult::EndOfFile;
         }
-        else if (ret == AVERROR_INVALIDDATA) {
-            return DecodeResult::NeedMoreData;
-        }
-        else if (ret < 0) {
+        else if (ret != AVERROR(EAGAIN)) {
             return DecodeResult::NeedMoreData;
         }
 
@@ -258,27 +226,9 @@ public:
                 continue;
             }
             else if (ret == AVERROR_EOF) {
+                // Flush the codec; the following calls receive the remaining frames, then EOF
                 avcodec_send_packet(codecCtx.get(), nullptr);
-                while (true) {
-                    ret = avcodec_receive_frame(codecCtx.get(), frame.get());
-                    if (ret == AVERROR_EOF) break;
-                    if (ret == AVERROR(EAGAIN)) continue;
-                    if (ret < 0) break;
-                    
-                    int max_out_samples = swr_get_out_samples(swrCtx.get(), frame->nb_samples);
-                    if (max_out_samples < 0) break;
-                    outSamples.resize(max_out_samples * channels);
-                    uint8_t* outputBuffer = reinterpret_cast<uint8_t*>(outSamples.data());
-                    int converted = swr_convert(swrCtx.get(), &outputBuffer, max_out_samples,
-                        const_cast<const uint8_t**>(frame->data), frame->nb_samples);
-                    if (converted > 0) {
-                        outSamples.resize(converted * channels);
-                        av_frame_unref(frame.get());
-                        return DecodeResult::Success;
-                    }
-                    av_frame_unref(frame.get());
-                }
-                return DecodeResult::EndOfFile;
+                return DecodeResult::NeedMoreData;
             }
             else if (ret == AVERROR_INVALIDDATA) {
                 av_packet_unref(packet.get());
@@ -307,20 +257,26 @@ public:
         int64_t timestamp = static_cast<int64_t>(seconds / av_q2d(audioStream->time_base));
         av_seek_frame(formatCtx.get(), audioStreamIdx, timestamp, AVSEEK_FLAG_BACKWARD);
         avcodec_flush_buffers(codecCtx.get());
-        lastPTS = seconds;
-    }
-
-    void Reset() {
-        av_seek_frame(formatCtx.get(), audioStreamIdx, 0, AVSEEK_FLAG_BACKWARD);
-        avcodec_flush_buffers(codecCtx.get());
-        lastPTS = 0.0;
     }
 
     uint32_t GetSampleRate() const { return sampleRate; }
     uint32_t GetChannels() const { return channels; }
-    double GetCurrentPTS() const { return lastPTS; }
 
 private:
+    // Converts into outSamples (interleaved float) and returns samples per channel, or an FFmpeg error
+    int Resample(std::vector<float>& outSamples, const uint8_t** input, int inputSamples) {
+        const int capacity = swr_get_out_samples(swrCtx.get(), inputSamples);
+        if (capacity < 0) {
+            return capacity;
+        }
+
+        outSamples.resize(capacity * channels);
+        uint8_t* output = reinterpret_cast<uint8_t*>(outSamples.data());
+        const int converted = swr_convert(swrCtx.get(), &output, capacity, input, inputSamples);
+        outSamples.resize(converted > 0 ? converted * channels : 0);
+        return converted;
+    }
+
     void SetError(const std::string& message, int code = 0) {
         ReportError(*header, message, code);
     }
@@ -347,12 +303,20 @@ class Audio3DEngine {
 
     SharedAudioControl* header{ nullptr };
 
+    static void Normalize(X3DAUDIO_VECTOR& v, const X3DAUDIO_VECTOR& fallback) {
+        const float length = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+        if (length > 0.0001f) {
+            v.x /= length;
+            v.y /= length;
+            v.z /= length;
+        } else {
+            v = fallback;
+        }
+    }
+
 public:
     ~Audio3DEngine() {
-        if (sourceVoice) {
-            sourceVoice->DestroyVoice();
-            sourceVoice = nullptr;
-        }
+        Cleanup();
         if (masterVoice) {
             masterVoice->DestroyVoice();
             masterVoice = nullptr;
@@ -473,41 +437,12 @@ public:
         listener.OrientTop.y = header->listenerUpY;
         listener.OrientTop.z = header->listenerUpZ;
 
-        // Normalize listener orientations
-        float frontLen = sqrtf(
-            listener.OrientFront.x * listener.OrientFront.x +
-            listener.OrientFront.y * listener.OrientFront.y +
-            listener.OrientFront.z * listener.OrientFront.z
-        );
-        if (frontLen > 0.0001f) {
-            listener.OrientFront.x /= frontLen;
-            listener.OrientFront.y /= frontLen;
-            listener.OrientFront.z /= frontLen;
-        } else {
-            listener.OrientFront = { 0.0f, 0.0f, 1.0f };
-        }
-
-        float topLen = sqrtf(
-            listener.OrientTop.x * listener.OrientTop.x +
-            listener.OrientTop.y * listener.OrientTop.y +
-            listener.OrientTop.z * listener.OrientTop.z
-        );
-        if (topLen > 0.0001f) {
-            listener.OrientTop.x /= topLen;
-            listener.OrientTop.y /= topLen;
-            listener.OrientTop.z /= topLen;
-        } else {
-            listener.OrientTop = { 0.0f, 1.0f, 0.0f };
-        }
+        Normalize(listener.OrientFront, { 0.0f, 0.0f, 1.0f });
+        Normalize(listener.OrientTop, { 0.0f, 1.0f, 0.0f });
 
         emitter.Position.x = header->emitterX;
         emitter.Position.y = header->emitterY;
         emitter.Position.z = header->emitterZ;
-
-        if (emitter.Position.x == 0.0f && emitter.Position.y == 0.0f && emitter.Position.z == 0.0f &&
-            listener.Position.x == 0.0f && listener.Position.y == 0.0f && listener.Position.z == 0.0f) {
-            emitter.Position = listener.Position;
-        }
 
         DWORD flags = X3DAUDIO_CALCULATE_MATRIX | X3DAUDIO_CALCULATE_DOPPLER;
         X3DAudioCalculate(x3dInstance, &listener, &emitter, flags, &dspSettings);
@@ -602,16 +537,97 @@ class AudioPlaybackLoop {
 
     uint32_t samplesPerBuffer;
     bool loop;
-    bool shouldStop{ false };
 
     std::vector<std::vector<float>> activeBuffers;
     std::queue<size_t>& freeIndices;
     std::mutex& freeQueueMutex;
+
+    enum class Step { Continue, Finished, Stopped, Failed };
+
+    std::vector<float> decodedSamples;
+    std::vector<float> accumulatedSamples;
     uint32_t noProgressCount{ 0 };
+    uint32_t buffersSubmitted{ 0 };
 
     bool HasFreeBuffer() {
         std::lock_guard<std::mutex> lock(freeQueueMutex);
         return !freeIndices.empty();
+    }
+
+    // Moves the first `count` accumulated samples into a free buffer and queues it.
+    // Only this thread takes buffers, so callers check HasFreeBuffer() first.
+    bool SubmitSamples(size_t count) {
+        size_t bufIndex;
+        {
+            std::lock_guard<std::mutex> lock(freeQueueMutex);
+            bufIndex = freeIndices.front();
+            freeIndices.pop();
+        }
+
+        auto& buffer = activeBuffers[bufIndex];
+        buffer.assign(accumulatedSamples.begin(), accumulatedSamples.begin() + count);
+        accumulatedSamples.erase(accumulatedSamples.begin(), accumulatedSamples.begin() + count);
+
+        if (!audioEngine.SubmitBuffer(buffer, reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex)))) {
+            std::lock_guard<std::mutex> lock(freeQueueMutex);
+            freeIndices.push(bufIndex);
+            return false;
+        }
+
+        buffersSubmitted++;
+        return true;
+    }
+
+    // Decodes once and queues whatever is ready
+    Step DecodeStep() {
+        const size_t bufferSize = static_cast<size_t>(samplesPerBuffer) * decoder.GetChannels();
+        bool submitted = true;
+
+        switch (decoder.DecodeNextFrame(decodedSamples)) {
+        case AudioDecoder::DecodeResult::Success:
+            accumulatedSamples.insert(accumulatedSamples.end(), decodedSamples.begin(), decodedSamples.end());
+            decodedSamples.clear();
+            noProgressCount = 0;
+
+            while (submitted && accumulatedSamples.size() >= bufferSize && HasFreeBuffer()) {
+                submitted = SubmitSamples(bufferSize);
+            }
+            break;
+
+        case AudioDecoder::DecodeResult::NeedMoreData:
+            // Don't sit on a partial buffer while the stream stalls
+            if (++noProgressCount > 10 && !accumulatedSamples.empty() && HasFreeBuffer()) {
+                submitted = SubmitSamples(accumulatedSamples.size());
+                noProgressCount = 0;
+            }
+            break;
+
+        case AudioDecoder::DecodeResult::EndOfFile:
+            if (!accumulatedSamples.empty() && HasFreeBuffer()) {
+                submitted = SubmitSamples(accumulatedSamples.size());
+            }
+            if (submitted) {
+                if (!loop) {
+                    Logger::Info("End of audio - submitted " + std::to_string(buffersSubmitted) + " buffers");
+                    return Step::Finished;
+                }
+                decoder.SeekToTime(0.0);
+                noProgressCount = 0;
+                Logger::Debug("Looping audio (buffers: " + std::to_string(buffersSubmitted) + ")");
+            }
+            break;
+
+        case AudioDecoder::DecodeResult::Error:
+            Logger::Error("Audio decode error");
+            header->decoderState = STATE_ERROR;
+            return Step::Failed;
+        }
+
+        if (!submitted) {
+            header->decoderState = STATE_ERROR;
+            return Step::Failed;
+        }
+        return Step::Continue;
     }
 
 public:
@@ -642,164 +658,26 @@ public:
         audioEngine.StopAndDrain();
     }
 
-    void Stop() { shouldStop = true; }
-
-    bool Run() {
+    // Blocks until playback finishes, fails or is stopped
+    void Run() {
         header->decoderState = STATE_PLAYING;
         header->isPlaying = 1;
         Logger::Info("Starting audio playback loop");
 
-        std::vector<float> accumulatedSamples;
-        accumulatedSamples.reserve(samplesPerBuffer * decoder.GetChannels() * 2);
-
+        Step step = Step::Continue;
+        bool started = false;
         auto lastPositionUpdate = std::chrono::steady_clock::now();
-        uint32_t buffersSubmitted = 0;
-        shouldStop = false;
 
-        // Prime the queue
-        int primedBuffers = 0;
-        noProgressCount = 0;
-        while (primedBuffers < AUDIO_BUFFER_COUNT && !header->shouldExit && !shouldStop && HasFreeBuffer()) {
+        while (step == Step::Continue && !header->shouldExit) {
             heartbeat.MaybeUpdate();
 
-            // Check for stop command
             if (header->command == CMD_STOP) {
                 header->command = CMD_NONE;
                 header->commandAck = 1;
-                Logger::Info("Stop command received during priming");
-                header->decoderState = STATE_IDLE;
-                header->isPlaying = 0;
-                return true;
-            }
-
-            std::vector<float> samples;
-            auto result = decoder.DecodeNextFrame(samples);
-
-            switch (result) {
-            case AudioDecoder::DecodeResult::Success:
-                accumulatedSamples.insert(accumulatedSamples.end(), samples.begin(), samples.end());
-                noProgressCount = 0;
-
-                while (accumulatedSamples.size() >= samplesPerBuffer * decoder.GetChannels() && HasFreeBuffer()) {
-                    size_t bufIndex;
-                    {
-                        std::lock_guard<std::mutex> lock(freeQueueMutex);
-                        if (freeIndices.empty()) break;
-                        bufIndex = freeIndices.front();
-                        freeIndices.pop();
-                    }
-
-                    auto& persistentBuffer = activeBuffers[bufIndex];
-                    size_t submitSize = samplesPerBuffer * decoder.GetChannels();
-                    persistentBuffer.assign(
-                        accumulatedSamples.begin(),
-                        accumulatedSamples.begin() + submitSize
-                    );
-
-                    accumulatedSamples.erase(
-                        accumulatedSamples.begin(),
-                        accumulatedSamples.begin() + submitSize
-                    );
-
-                    if (!audioEngine.SubmitBuffer(
-                        persistentBuffer,
-                        reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex))
-                    )) {
-                        std::lock_guard<std::mutex> lock(freeQueueMutex);
-                        freeIndices.push(bufIndex);
-                        Logger::Error("Failed to submit audio buffer");
-                        header->decoderState = STATE_ERROR;
-                        return false;
-                    }
-
-                    buffersSubmitted++;
-                    primedBuffers++;
-                }
+                Logger::Info("Stop command received");
+                step = Step::Stopped;
                 break;
-
-            case AudioDecoder::DecodeResult::NeedMoreData:
-                noProgressCount++;
-                if (noProgressCount > 10 && !accumulatedSamples.empty() && HasFreeBuffer()) {
-                    size_t bufIndex;
-                    {
-                        std::lock_guard<std::mutex> lock(freeQueueMutex);
-                        if (freeIndices.empty()) break;
-                        bufIndex = freeIndices.front();
-                        freeIndices.pop();
-                    }
-
-                    auto& persistentBuffer = activeBuffers[bufIndex];
-                    persistentBuffer.assign(accumulatedSamples.begin(), accumulatedSamples.end());
-                    accumulatedSamples.clear();
-
-                    if (!persistentBuffer.empty()) {
-                        if (audioEngine.SubmitBuffer(persistentBuffer, reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex)))) {
-                            buffersSubmitted++;
-                            primedBuffers++;
-                            noProgressCount = 0;
-                        } else {
-                            std::lock_guard<std::mutex> lock(freeQueueMutex);
-                            freeIndices.push(bufIndex);
-                        }
-                    }
-                }
-                continue;
-
-            case AudioDecoder::DecodeResult::EndOfFile:
-                if (!accumulatedSamples.empty() && HasFreeBuffer()) {
-                    size_t bufIndex;
-                    {
-                        std::lock_guard<std::mutex> lock(freeQueueMutex);
-                        if (freeIndices.empty()) break;
-                        bufIndex = freeIndices.front();
-                        freeIndices.pop();
-                    }
-
-                    auto& persistentBuffer = activeBuffers[bufIndex];
-                    persistentBuffer.assign(accumulatedSamples.begin(), accumulatedSamples.end());
-                    accumulatedSamples.clear();
-
-                    if (audioEngine.SubmitBuffer(persistentBuffer, reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex)))) {
-                        buffersSubmitted++;
-                        primedBuffers++;
-                    } else {
-                        std::lock_guard<std::mutex> lock(freeQueueMutex);
-                        freeIndices.push(bufIndex);
-                    }
-                }
-
-                if (loop) {
-                    decoder.Reset();
-                    Logger::Debug("Looping audio during priming");
-                } else {
-                    Logger::Info("End of audio during priming");
-                    // Let buffers drain
-                    audioEngine.Start();
-                    while (audioEngine.GetQueuedBufferCount() > 0 && !header->shouldExit) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                        heartbeat.MaybeUpdate();
-                    }
-                    audioEngine.Stop();
-                    header->decoderState = STATE_IDLE;
-                    header->isPlaying = 0;
-                    return true;
-                }
-                noProgressCount = 0;
-                break;
-
-            case AudioDecoder::DecodeResult::Error:
-                Logger::Error("Audio decode error during priming");
-                header->decoderState = STATE_ERROR;
-                return false;
             }
-        }
-
-        audioEngine.Start();
-
-        // Main playback loop
-        noProgressCount = 0;
-        while (!header->shouldExit && !shouldStop) {
-            heartbeat.MaybeUpdate();
 
             auto now = std::chrono::steady_clock::now();
             if (now - lastPositionUpdate >= std::chrono::milliseconds(16)) {
@@ -807,141 +685,32 @@ public:
                 lastPositionUpdate = now;
             }
 
-            // Check for stop command
-            if (header->command == CMD_STOP) {
-                header->command = CMD_NONE;
-                header->commandAck = 1;
-                Logger::Info("Stop command received");
-                break;
+            // Fill the queue before (and while) the voice plays it
+            if (audioEngine.GetQueuedBufferCount() < AUDIO_BUFFER_COUNT && HasFreeBuffer()) {
+                step = DecodeStep();
+                continue;
             }
 
-            while (audioEngine.GetQueuedBufferCount() < AUDIO_BUFFER_COUNT && HasFreeBuffer()) {
-                std::vector<float> samples;
-                auto result = decoder.DecodeNextFrame(samples);
-
-                switch (result) {
-                case AudioDecoder::DecodeResult::Success:
-                    accumulatedSamples.insert(accumulatedSamples.end(), samples.begin(), samples.end());
-                    noProgressCount = 0;
-
-                    while (accumulatedSamples.size() >= samplesPerBuffer * decoder.GetChannels() && HasFreeBuffer()) {
-                        size_t bufIndex;
-                        {
-                            std::lock_guard<std::mutex> lock(freeQueueMutex);
-                            if (freeIndices.empty()) break;
-                            bufIndex = freeIndices.front();
-                            freeIndices.pop();
-                        }
-
-                        auto& persistentBuffer = activeBuffers[bufIndex];
-                        size_t submitSize = samplesPerBuffer * decoder.GetChannels();
-                        persistentBuffer.assign(accumulatedSamples.begin(), accumulatedSamples.begin() + submitSize);
-                        accumulatedSamples.erase(accumulatedSamples.begin(), accumulatedSamples.begin() + submitSize);
-
-                        if (!persistentBuffer.empty()) {
-                            if (audioEngine.SubmitBuffer(persistentBuffer, reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex)))) {
-                                buffersSubmitted++;
-                            } else {
-                                std::lock_guard<std::mutex> lock(freeQueueMutex);
-                                freeIndices.push(bufIndex);
-                            }
-                        }
-                    }
-                    break;
-
-                case AudioDecoder::DecodeResult::NeedMoreData:
-                    noProgressCount++;
-                    if (noProgressCount > 10 && !accumulatedSamples.empty() && HasFreeBuffer()) {
-                        size_t bufIndex;
-                        {
-                            std::lock_guard<std::mutex> lock(freeQueueMutex);
-                            if (freeIndices.empty()) break;
-                            bufIndex = freeIndices.front();
-                            freeIndices.pop();
-                        }
-
-                        auto& persistentBuffer = activeBuffers[bufIndex];
-                        persistentBuffer.assign(accumulatedSamples.begin(), accumulatedSamples.end());
-                        accumulatedSamples.clear();
-
-                        if (!persistentBuffer.empty()) {
-                            if (audioEngine.SubmitBuffer(persistentBuffer, reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex)))) {
-                                buffersSubmitted++;
-                                noProgressCount = 0;
-                            } else {
-                                std::lock_guard<std::mutex> lock(freeQueueMutex);
-                                freeIndices.push(bufIndex);
-                            }
-                        }
-                    }
-                    continue;
-
-                case AudioDecoder::DecodeResult::EndOfFile:
-                    if (!accumulatedSamples.empty() && HasFreeBuffer()) {
-                        size_t bufIndex;
-                        {
-                            std::lock_guard<std::mutex> lock(freeQueueMutex);
-                            if (freeIndices.empty()) break;
-                            bufIndex = freeIndices.front();
-                            freeIndices.pop();
-                        }
-                        auto& persistentBuffer = activeBuffers[bufIndex];
-                        persistentBuffer.assign(accumulatedSamples.begin(), accumulatedSamples.end());
-                        if (audioEngine.SubmitBuffer(persistentBuffer, reinterpret_cast<void*>(static_cast<uintptr_t>(bufIndex)))) {
-                            buffersSubmitted++;
-                        } else {
-                            std::lock_guard<std::mutex> lock(freeQueueMutex);
-                            freeIndices.push(bufIndex);
-                        }
-                        accumulatedSamples.clear();
-                    }
-
-                    if (loop) {
-                        decoder.Reset();
-                        Logger::Debug("Looping audio (buffers: " + std::to_string(buffersSubmitted) + ")");
-                    } else {
-                        Logger::Info("End of audio - submitted " + std::to_string(buffersSubmitted) + " buffers");
-                        while (audioEngine.GetQueuedBufferCount() > 0 && !header->shouldExit) {
-                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                            heartbeat.MaybeUpdate();
-                        }
-                        audioEngine.Stop();
-                        header->decoderState = STATE_IDLE;
-                        header->isPlaying = 0;
-                        return true;
-                    }
-                    noProgressCount = 0;
-                    break;
-
-                case AudioDecoder::DecodeResult::Error:
-                    Logger::Error("Audio decode error");
-                    header->decoderState = STATE_ERROR;
-                    while (audioEngine.GetQueuedBufferCount() > 0 && !header->shouldExit) {
-                        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                        heartbeat.MaybeUpdate();
-                    }
-                    audioEngine.Stop();
-                    return false;
-                }
-            }
-
-            if (audioEngine.GetQueuedBufferCount() > 0) {
-                audioEngine.Start();
-            }
-
+            audioEngine.Start();
+            started = true;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
 
-        while (audioEngine.GetQueuedBufferCount() > 0 && !header->shouldExit) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            heartbeat.MaybeUpdate();
+        // Play out what is queued, unless stopped or failed before anything was audible
+        if (started || step == Step::Finished) {
+            audioEngine.Start();
+            while (audioEngine.GetQueuedBufferCount() > 0 && !header->shouldExit) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                heartbeat.MaybeUpdate();
+            }
         }
 
         audioEngine.Stop();
-        header->decoderState = STATE_IDLE;
         header->isPlaying = 0;
+        if (step != Step::Failed) {
+            header->decoderState = STATE_IDLE;
+        }
         Logger::Info("Audio playback stopped");
-        return true;
     }
 };
 
@@ -953,7 +722,6 @@ class WarmAudioDecoderManager {
     AudioDecoder decoder;
     Audio3DEngine audioEngine;
     HeartbeatMonitor heartbeat;
-    std::unique_ptr<AudioPlaybackLoop> currentPlayback;
 
 public:
     WarmAudioDecoderManager(SharedAudioControl* h)
@@ -984,9 +752,6 @@ private:
 
             // Clean up old decoder if exists
             if (decoder.IsInitialized()) {
-                if (currentPlayback) {
-                    currentPlayback.reset();
-                }
                 audioEngine.Cleanup();
                 decoder.Cleanup();
             }
@@ -1005,29 +770,21 @@ private:
             }
         } else {
             Logger::Info("Reusing existing audio decoder for same video");
-            decoder.Reset();
+            decoder.SeekToTime(0.0);
         }
 
         // Reset state
         header->isPlaying = 0;
 
-        // Create playback loop and run
-        currentPlayback = std::make_unique<AudioPlaybackLoop>(
-            header, decoder, audioEngine, heartbeat, loop
-        );
-
-        currentPlayback->Run();
-        currentPlayback.reset();
+        // Blocks until playback ends
+        AudioPlaybackLoop(header, decoder, audioEngine, heartbeat, loop).Run();
 
         Logger::Info("Audio playback completed, returning to idle");
     }
 
+    // Stops during playback are handled by the playback loop; this covers an idle decoder
     void HandleStopCommand() {
         Logger::Info("Stop command received");
-
-        if (currentPlayback) {
-            currentPlayback->Stop();
-        }
 
         header->command = CMD_NONE;
         header->commandAck = 1;
