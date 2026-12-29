@@ -1,33 +1,11 @@
 // Events.cpp (VideoOverlay) - Updated to match new MediaLoadscreen API style
 #include "PCH.h"
 #include "Events.h"
+#include "ModuleDirectory.h"
 #include <thread>
 #include <chrono>
 #include <filesystem>
 #include <string>
-
-namespace fs = std::filesystem;
-
-static std::string GetMediaFolderPath()
-{
-    char dllPath[MAX_PATH]{};
-    HMODULE hModule = nullptr;
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                           GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                           reinterpret_cast<LPCSTR>(GetMediaFolderPath),
-                           &hModule))
-    {
-        GetModuleFileNameA(hModule, dllPath, MAX_PATH);
-    }
-    else
-    {
-        logger::error("VideoOverlay: Failed to get DLL module handle");
-        return "Data\\F4SE\\Plugins\\MediaFramework_Media\\VideoOverlay";
-    }
-
-    fs::path dllFile(dllPath);
-    return (dllFile.parent_path() / "MediaFramework_Media" / "VideoOverlay").string();
-}
 
 /** @brief Event sink for loading menu open/close. */
 class LoadingMenuSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
@@ -68,7 +46,7 @@ public:
                 g_videoEnabled.store(true);
 
                 g_checkThread = std::thread([]() {
-                    const std::string folder = GetMediaFolderPath();
+                    const std::string folder = (ModuleDirectory() / "MediaFramework_Media" / "VideoOverlay").string();
                     // Heap allocated: too large for the stack
                     std::vector<MediaDescriptor> descs(256);
                     uint32_t count = 0;

@@ -4,9 +4,6 @@
 std::unordered_map<uint64_t, std::unique_ptr<Decoder>> g_decoders;
 std::atomic<uint64_t> g_nextDecoderId{1ULL};  // Start from 1ULL
 
-std::unordered_map<uint32_t, MediaInstance> g_activeVideos;
-std::atomic<uint32_t> g_nextVideoId{1};  // Start from 1; 0 reserved for default
-
 std::unordered_map<uint64_t, MediaInstance>& g_mediaInstances = *new std::unordered_map<uint64_t, MediaInstance>();
 std::atomic<uint64_t> g_nextMediaInstanceId;
 

@@ -143,7 +143,7 @@ for _, name in ipairs({"DynamicTextures", "MediaLoadScreens", "VideoOverlay"}) d
         end
 
         add_includedirs(generated, dir .. "/src", dir .. "/header",
-                        dir .. "/include", "MediaFramework/include")
+                        dir .. "/include", "MediaFramework/include", "Shared")
         set_pcxxheader(dir .. "/header/PCH.h")
     end)
 end

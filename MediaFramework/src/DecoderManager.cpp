@@ -2,71 +2,79 @@
 #include "D3DUtils.h"
 #include "DecoderManager.h"
 #include "Globals.h"
+#include "ModuleDirectory.h"
 #include "SharedMemoryUtils.h"
+
+namespace
+{
+    // Starts a decoder exe in warm mode (it waits for commands). Returns nullptr on failure.
+    HANDLE LaunchDecoderProcess(const wchar_t* exeName, const std::string& shmName, uint64_t decoderId)
+    {
+        const auto dir = ModuleDirectory();
+        const auto exePath = dir / L"MediaFramework_Decoders" / exeName;
+        std::wstring cmdLine = L"\"" + exePath.wstring() + L"\" " + std::wstring(shmName.begin(), shmName.end());
+
+        STARTUPINFOW startupInfo{};
+        startupInfo.cb = sizeof(startupInfo);
+
+        PROCESS_INFORMATION processInfo{};
+        if (!CreateProcessW(nullptr, cmdLine.data(), nullptr, nullptr,
+                FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &startupInfo, &processInfo)) {
+            logger::error("Failed to launch decoder {} for {}: 0x{:X}", decoderId, shmName, GetLastError());
+            return nullptr;
+        }
+
+        if (g_jobHandle) {
+            AssignProcessToJobObject(g_jobHandle, processInfo.hProcess);
+        }
+        CloseHandle(processInfo.hThread);
+
+        logger::info("Decoder process launched for {} with PID: {} (warm mode)",
+            shmName, processInfo.dwProcessId);
+        return processInfo.hProcess;
+    }
+
+    void WaitForProcessExit(HANDLE& process, const char* kind, uint64_t decoderId)
+    {
+        if (!process) {
+            return;
+        }
+        if (WaitForSingleObject(process, 5000) == WAIT_TIMEOUT) {
+            logger::warn("{} decoder for decoder {} did not exit within timeout; terminating", kind, decoderId);
+            TerminateProcess(process, 0);
+        }
+        CloseHandle(process);
+        process = nullptr;
+    }
+
+    // Returns false if the decoder process did not acknowledge in time
+    template <class Header>
+    bool SendCommand(Header& header, uint32_t command)
+    {
+        header.commandAck = 0;
+        header.command = command;
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (header.commandAck == 0) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return true;
+    }
+}
 
 bool InitializeDecoder(Decoder& decoder, DecoderComposition decoderComposition)
 {
-    char dllPath[MAX_PATH];
-    
-    HMODULE hModule = nullptr;
-    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCSTR>(&InitializeDecoder), &hModule)) {
-        logger::error("Failed to get module handle for decoder init: 0x{:X}", GetLastError());
+    decoder.videoProcess = LaunchDecoderProcess(L"VideoDecoder.exe", decoder.videoShmName, decoder.id);
+    if (!decoder.videoProcess) {
         return false;
     }
-    
-    GetModuleFileNameA(hModule, dllPath, MAX_PATH);
-    std::string dir = dllPath;
-    dir = dir.substr(0, dir.find_last_of("\\/"));
-    
-    // Launch video decoder process (warm mode - waits for commands)
-    std::string videoExePath = dir + "\\MediaFramework_Decoders\\VideoDecoder.exe";
-    std::string videoCmdLine = "\"" + videoExePath + "\" " + decoder.videoShmName;
-    
-    STARTUPINFOA startupInfo{};
-    startupInfo.cb = sizeof(startupInfo);
-    
-    PROCESS_INFORMATION processInfo{};
-    if (!CreateProcessA(nullptr, const_cast<LPSTR>(videoCmdLine.c_str()), nullptr, nullptr,
-            FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &startupInfo, &processInfo)) {
-        logger::error("Failed to launch VideoDecoder.exe for decoder {}: 0x{:X}",
-            decoder.id, GetLastError());
-        return false;
-    }
-	decoder.videoProcess = processInfo.hProcess;
 
-	if (g_jobHandle) {
-		AssignProcessToJobObject(g_jobHandle, decoder.videoProcess);
-	}
-    
-    CloseHandle(processInfo.hThread);
-    
-    logger::info("Video decoder process launched for decoder {} with PID: {} (warm mode)",
-        decoder.id, GetProcessId(processInfo.hProcess));
-    
-    // Launch audio decoder process (if needed)
-	if (decoderComposition.audioType != AudioType::None) {
-        std::string audioExePath = dir + "\\MediaFramework_Decoders\\AudioDecoder.exe";
-        std::string audioCmdLine = "\"" + audioExePath + "\" " + decoder.audioShmName;
-        
-        STARTUPINFOA audioStartupInfo{};
-        audioStartupInfo.cb = sizeof(audioStartupInfo);
-        
-        PROCESS_INFORMATION audioProcessInfo{};
-        if (!CreateProcessA(nullptr, const_cast<LPSTR>(audioCmdLine.c_str()), nullptr, nullptr,
-                FALSE, CREATE_NO_WINDOW, nullptr, dir.c_str(), &audioStartupInfo, &audioProcessInfo)) {
-            logger::error("Failed to launch AudioDecoder.exe for decoder {}: 0x{:X}",
-                decoder.id, GetLastError());
-            // Continue without audio
-        } else {
-			decoder.audioProcess = audioProcessInfo.hProcess;
-			if (g_jobHandle) {
-				AssignProcessToJobObject(g_jobHandle, decoder.audioProcess);
-			}
-            CloseHandle(audioProcessInfo.hThread);
-            logger::info("Audio decoder process launched for decoder {} with PID: {} (warm mode)",
-                decoder.id, GetProcessId(audioProcessInfo.hProcess));
-        }
+    // Continues without audio if this fails
+    if (decoderComposition.audioType != AudioType::None) {
+        decoder.audioProcess = LaunchDecoderProcess(L"AudioDecoder.exe", decoder.audioShmName, decoder.id);
     }
     
     if (decoder.videoHeader) {
@@ -97,27 +105,8 @@ void ShutdownDecoder(Decoder& decoder)
         decoder.audioHeader->shouldExit = 1;
     }
     
-    // Wait for video decoder
-	if (decoder.videoProcess) {
-		DWORD waitResult = WaitForSingleObject(decoder.videoProcess, 5000);
-        if (waitResult == WAIT_TIMEOUT) {
-            logger::warn("Video decoder for decoder {} did not exit within timeout; terminating", decoder.id);
-			TerminateProcess(decoder.videoProcess, 0);
-        }
-		CloseHandle(decoder.videoProcess);
-		decoder.videoProcess = nullptr;
-    }
-    
-    // Wait for audio decoder
-    if (decoder.audioProcess) {
-        DWORD waitResult = WaitForSingleObject(decoder.audioProcess, 5000);
-        if (waitResult == WAIT_TIMEOUT) {
-            logger::warn("Audio decoder for decoder {} did not exit within timeout; terminating", decoder.id);
-            TerminateProcess(decoder.audioProcess, 0);
-        }
-        CloseHandle(decoder.audioProcess);
-        decoder.audioProcess = nullptr;
-    }
+    WaitForProcessExit(decoder.videoProcess, "Video", decoder.id);
+    WaitForProcessExit(decoder.audioProcess, "Audio", decoder.id);
     
     logger::info("Decoder {} shut down", decoder.id);
 }
@@ -149,22 +138,11 @@ bool PlayVideoOnDecoder(Decoder& decoder, MediaInstance& instance)
     decoder.videoHeader->isReady = 0;
     decoder.videoHeader->frameIndex = 0;
     decoder.videoHeader->absoluteFrame = instance.startFrame >= 0 ? instance.startFrame : 0;
-    decoder.videoHeader->commandAck = 0;
     decoder.lastFrameIndex = -1;
     
-    // Send video play command
-    decoder.videoHeader->command = CMD_PLAY;
-    
-    // Wait for video command acknowledgment (with timeout)
-    auto startTime = std::chrono::steady_clock::now();
-    constexpr auto timeout = std::chrono::milliseconds(500);
-    
-    while (decoder.videoHeader->commandAck == 0) {
-        if (std::chrono::steady_clock::now() - startTime > timeout) {
-            logger::error("Timeout waiting for video play command acknowledgment on decoder {}", decoder.id);
-            return false;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!SendCommand(*decoder.videoHeader, CMD_PLAY)) {
+        logger::error("Timeout waiting for video play command acknowledgment on decoder {}", decoder.id);
+        return false;
     }
     
     logger::info("Decoder {}: Playing video '{}' from frame {} (loop={})",
@@ -183,17 +161,8 @@ bool PlayVideoOnDecoder(Decoder& decoder, MediaInstance& instance)
             instance.mediaPath.c_str(), _TRUNCATE);
         decoder.audioHeader->loopEnabled = instance.loop ? 1 : 0;
         decoder.audioHeader->volume = std::clamp(instance.volume, 0.0f, 1.0f);
-        decoder.audioHeader->commandAck = 0;
-        decoder.audioHeader->command = CMD_PLAY;
-        
-        // Wait for audio command acknowledgment
-        startTime = std::chrono::steady_clock::now();
-        while (decoder.audioHeader->commandAck == 0) {
-            if (std::chrono::steady_clock::now() - startTime > timeout) {
-                logger::warn("Timeout waiting for audio play command acknowledgment on decoder {}", decoder.id);
-                break;  // Continue without audio
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!SendCommand(*decoder.audioHeader, CMD_PLAY)) {
+            logger::warn("Timeout waiting for audio play command acknowledgment on decoder {}", decoder.id);
         }
         
         logger::info("Audio playback started for decoder {}", decoder.id);
@@ -219,35 +188,14 @@ bool StopDecoderPlayback(Decoder& decoder)
         return false;
     }
     
-    // Send video stop command
-    decoder.videoHeader->commandAck = 0;
-    decoder.videoHeader->command = CMD_STOP;
-    
-    // Wait for video acknowledgment
-    auto startTime = std::chrono::steady_clock::now();
-    constexpr auto timeout = std::chrono::milliseconds(500);
-    
-    while (decoder.videoHeader->commandAck == 0) {
-        if (std::chrono::steady_clock::now() - startTime > timeout) {
-            logger::warn("Timeout waiting for video stop command acknowledgment on decoder {}", decoder.id);
-            break;  // Continue anyway
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!SendCommand(*decoder.videoHeader, CMD_STOP)) {
+        logger::warn("Timeout waiting for video stop command acknowledgment on decoder {}", decoder.id);
     }
     
     // Send audio stop command if audio decoder present
     if (decoder.audioHeader && decoder.audioProcess) {
-        decoder.audioHeader->commandAck = 0;
-        decoder.audioHeader->command = CMD_STOP;
-        
-        // Wait for audio acknowledgment
-        startTime = std::chrono::steady_clock::now();
-        while (decoder.audioHeader->commandAck == 0) {
-            if (std::chrono::steady_clock::now() - startTime > timeout) {
-                logger::warn("Timeout waiting for audio stop command acknowledgment on decoder {}", decoder.id);
-                break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        if (!SendCommand(*decoder.audioHeader, CMD_STOP)) {
+            logger::warn("Timeout waiting for audio stop command acknowledgment on decoder {}", decoder.id);
         }
         
         logger::info("Audio playback stopped for decoder {}", decoder.id);
