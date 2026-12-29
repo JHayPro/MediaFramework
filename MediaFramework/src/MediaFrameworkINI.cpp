@@ -164,12 +164,11 @@ namespace MediaFramework::INI
         outCommands.clear();
 
         // 1. SetVolume command
-        if (config.enableAudio)
         {
             MediaCommandPacket volCmd{};
             volCmd.type = MediaCommandType::SetVolume;
             volCmd.params.volume.size = sizeof(VolumeParams);
-            volCmd.params.volume.volume = config.volume;
+            volCmd.params.volume.volume = config.enableAudio ? config.volume : 0.0f;
             outCommands.push_back(volCmd);
         }
 

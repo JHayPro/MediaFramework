@@ -231,7 +231,9 @@ static MF_Result MediaCommand_Internal(
                 if (vol.size != sizeof(VolumeParams)) {
                     return MF_Result::InvalidArgument;
                 }
-                if (!SetDecoderVolume(*decoder, vol.volume)) {
+                // Play applies the instance's volume; a decoder busy with another instance is left alone
+                instance->volume = vol.volume;
+                if (decoder && decoder->currentInstanceHandle == instanceHandle && !SetDecoderVolume(*decoder, vol.volume)) {
                     return MF_Result::InternalError;
                 }
                 break;

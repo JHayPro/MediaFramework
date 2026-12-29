@@ -125,19 +125,7 @@ MediaFrameworkMenu::~MediaFrameworkMenu()
 
 RE::UI_MESSAGE_RESULTS MediaFrameworkMenu::ProcessMessage(RE::UIMessage& a_message)
 {
-    if (a_message.type == RE::UI_MESSAGE_TYPE::kShow) {
-        uint64_t prev = g_preUIMenuRefCount.fetch_add(1, std::memory_order_release);
-        logger::info("MediaFrameworkMenu shown (refcount: {} -> {})", prev, prev + 1);
-    } 
-    else if (a_message.type == RE::UI_MESSAGE_TYPE::kHide) {
-        uint64_t prev = g_preUIMenuRefCount.fetch_sub(1, std::memory_order_release);
-        logger::info("MediaFrameworkMenu hidden (refcount: {} -> {})", prev, prev - 1);
-        
-        if (prev == 0) {
-            logger::error("MediaFrameworkMenu refcount underflow!");
-        }
-    }
-
+    // The refcount belongs to MF_OpenRenderMenu / MF_CloseRenderMenu; don't count show/hide messages too
     return RE::GameMenuBase::ProcessMessage(a_message);
 }
 

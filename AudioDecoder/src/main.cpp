@@ -1,247 +1,10 @@
-#include <format>
-#include <libavutil/error.h>
+#include "DecoderCommon.h"
 
 // ============================================================================
 // CONSTANTS & CONFIGURATION
 // ============================================================================
 constexpr uint32_t AUDIO_BUFFER_COUNT = 6; 
 constexpr uint32_t AUDIO_BUFFER_SIZE_MS = 300;
-constexpr uint32_t HEARTBEAT_INTERVAL_MS = 100;
-constexpr uint32_t STATE_INITIALIZING = 0;
-constexpr uint32_t STATE_IDLE = 1;
-constexpr uint32_t STATE_PLAYING = 2;
-constexpr uint32_t STATE_PAUSED = 3;
-constexpr uint32_t STATE_ERROR = 4;
-constexpr float MAX_AUDIO_DISTANCE = 30.0f;
-constexpr float MIN_AUDIO_DISTANCE = 1.0f;
-
-// Command types (matching VideoDecoder)
-constexpr uint32_t CMD_NONE = 0; 
-constexpr uint32_t CMD_PLAY = 1;
-constexpr uint32_t CMD_PAUSE = 2;
-constexpr uint32_t CMD_STOP = 3;
-constexpr uint32_t CMD_SEEK = 4;
-
-// ============================================================================
-// SHARED MEMORY STRUCTURES
-// ============================================================================
-struct SharedAudioControl {
-    // Status
-    volatile uint32_t isPlaying{ 0 };
-    volatile uint32_t shouldExit{ 0 };
-    volatile uint32_t lastHeartbeat{ 0 };
-    volatile uint32_t decoderState{ 0 };
-
-    // Synchronization with video decoder
-    volatile double currentAudioPTS{ 0.0 };
-    volatile double targetVideoPTS{ 0.0 };
-    volatile int32_t syncDriftMs{ 0 };
-
-    // 3D Position (updated by DLL every frame)
-    float listenerX{ 0.0f };
-    float listenerY{ 0.0f };
-    float listenerZ{ 0.0f };
-    float listenerFrontX{ 0.0f };
-    float listenerFrontY{ 1.0f };
-    float listenerFrontZ{ 0.0f };
-    float listenerUpX{ 0.0f };
-    float listenerUpY{ 0.0f };
-    float listenerUpZ{ 1.0f };
-
-    float emitterX{ 0.0f };
-    float emitterY{ 0.0f };
-    float emitterZ{ 0.0f };
-
-    // Audio properties
-    float volume{ 1.0f };
-    float maxDistance{ MAX_AUDIO_DISTANCE };
-    float minDistance{ MIN_AUDIO_DISTANCE };
-
-    // Audio info
-    volatile uint32_t sampleRate{ 0 };
-    volatile uint32_t channels{ 0 };
-
-    // Error reporting
-    char errorMessage[256]{ 0 };
-    volatile uint32_t errorCode{ 0 };
-
-    // Command system (for warm decoder)
-    volatile uint32_t command{ CMD_NONE };
-    volatile uint32_t commandAck{ 0 };
-    char videoPath[512]{ 0 };
-    volatile uint32_t loopEnabled{ 1 };
-    volatile float seekTime{ 0.0f };  // Seek time in seconds
-
-    uint32_t reserved[4]{ 0 };  // Adjusted for command fields
-};
-
-// ============================================================================
-// UTILITIES
-// ============================================================================
-inline uint32_t GetTickCountMilliseconds() {
-    return static_cast<uint32_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()
-        ).count()
-    );
-}
-
-// ============================================================================
-// LOGGING
-// ============================================================================
-class Logger {
-#ifdef _DEBUG
-    static inline std::ofstream debugLog;
-    static inline bool initialized{ false };
-#endif
-
-public:
-    static bool Init() {
-#ifdef _DEBUG
-        if (initialized) return true;
-
-        PWSTR documentsRawPath = nullptr;
-        if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documentsRawPath))) {
-            return false;
-        }
-
-        std::filesystem::path documentsPath = documentsRawPath;
-        CoTaskMemFree(documentsRawPath);
-
-        std::filesystem::path logDir = documentsPath / "My Games" / "Fallout4" / "F4SE";
-
-        if (!std::filesystem::exists(logDir)) {
-            std::filesystem::create_directories(logDir);
-        }
-
-        std::filesystem::path logPath = logDir / "MediaFramework_AudioDecoder.log";
-        debugLog.open(logPath, std::ios::app);
-
-        if (debugLog.is_open()) {
-            auto now = std::chrono::system_clock::now();
-            debugLog << std::format("\n========== New Session: {:%F %T} ==========\n", now);
-            initialized = true;
-        }
-        return initialized;
-#else
-        return true;
-#endif
-    }
-
-    static void Error(const std::string& msg, int errorCode = 0) {
-        std::cerr << "ERROR: " << msg;
-        if (errorCode != 0) {
-            char errBuf[256];
-            av_strerror(errorCode, errBuf, sizeof(errBuf));
-            std::cerr << std::format(" (FFmpeg: {})", errBuf);
-        }
-        std::cerr << std::endl;
-
-#ifdef _DEBUG
-        if (initialized && debugLog.is_open()) {
-            debugLog << "ERROR: " << msg;
-            if (errorCode != 0) {
-                char errBuf[256];
-                av_strerror(errorCode, errBuf, sizeof(errBuf));
-                debugLog << std::format(" (FFmpeg: {})", errBuf);
-            }
-            debugLog << std::endl;
-            debugLog.flush();
-        }
-#endif
-    }
-
-    static void Debug(const std::string& msg) {
-#ifdef _DEBUG
-        if (initialized && debugLog.is_open()) {
-            debugLog << "DEBUG: " << msg << std::endl;
-            debugLog.flush();
-        }
-#endif
-    }
-
-    static void Info(const std::string& msg) {
-#ifdef _DEBUG
-        if (initialized && debugLog.is_open()) {
-            debugLog << "INFO: " << msg << std::endl;
-            debugLog.flush();
-        }
-#endif
-    }
-};
-
-// ============================================================================
-// RAII WRAPPERS
-// ============================================================================
-class SharedMemoryMap {
-    HANDLE mapHandle{ nullptr };
-    void* buffer{ nullptr };
-
-public:
-    explicit SharedMemoryMap(const std::string& name) {
-        mapHandle = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, name.c_str());
-        if (mapHandle) {
-            buffer = MapViewOfFile(mapHandle, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-            if (!buffer) {
-                Logger::Error("Failed to map view of file", GetLastError());
-            }
-        }
-        else {
-            Logger::Error("Failed to open shared memory mapping", GetLastError());
-        }
-    }
-
-    ~SharedMemoryMap() {
-        if (buffer) UnmapViewOfFile(buffer);
-        if (mapHandle) CloseHandle(mapHandle);
-    }
-
-    bool IsValid() const { return buffer != nullptr; }
-    void* GetBuffer() const { return buffer; }
-    SharedAudioControl* GetHeader() const { return static_cast<SharedAudioControl*>(buffer); }
-
-    SharedMemoryMap(const SharedMemoryMap&) = delete;
-    SharedMemoryMap& operator=(const SharedMemoryMap&) = delete;
-};
-
-struct AVDeleter {
-    void operator()(AVFormatContext* ctx) const { if (ctx) avformat_close_input(&ctx); }
-    void operator()(AVCodecContext* ctx) const { if (ctx) avcodec_free_context(&ctx); }
-    void operator()(AVFrame* frame) const { if (frame) av_frame_free(&frame); }
-    void operator()(AVPacket* packet) const { if (packet) av_packet_free(&packet); }
-    void operator()(SwrContext* ctx) const { if (ctx) swr_free(&ctx); }
-};
-
-template<typename T>
-using AVPtr = std::unique_ptr<T, AVDeleter>;
-
-// ============================================================================
-// HEARTBEAT MONITOR
-// ============================================================================
-class HeartbeatMonitor {
-    SharedAudioControl* header;
-    std::chrono::steady_clock::time_point lastBeat;
-    std::chrono::milliseconds interval;
-
-public:
-    HeartbeatMonitor(SharedAudioControl* h, uint32_t intervalMs = HEARTBEAT_INTERVAL_MS)
-        : header(h), interval(intervalMs) {
-        lastBeat = std::chrono::steady_clock::now();
-        UpdateHeartbeat();
-    }
-
-    void UpdateHeartbeat() {
-        header->lastHeartbeat = GetTickCountMilliseconds();
-    }
-
-    void MaybeUpdate() {
-        auto now = std::chrono::steady_clock::now();
-        if (now - lastBeat >= interval) {
-            UpdateHeartbeat();
-            lastBeat = now;
-        }
-    }
-};
 
 // ============================================================================
 // XAUDIO2 VOICE CALLBACK
@@ -559,19 +322,7 @@ public:
 
 private:
     void SetError(const std::string& message, int code = 0) {
-        Logger::Error(message, code);
-        header->decoderState = STATE_ERROR;
-        header->errorCode = (code != 0) ? static_cast<uint32_t>(code) : 1;
-
-        std::string fullMsg = message;
-        if (code != 0) {
-            char errBuf[128];
-            av_strerror(code, errBuf, sizeof(errBuf));
-            fullMsg = std::format("{} ({})", message, errBuf);
-        }
-
-        strncpy_s(header->errorMessage, sizeof(header->errorMessage),
-            fullMsg.c_str(), _TRUNCATE);
+        ReportError(*header, message, code);
     }
 };
 
@@ -1206,55 +957,18 @@ class WarmAudioDecoderManager {
 
 public:
     WarmAudioDecoderManager(SharedAudioControl* h)
-        : header(h), heartbeat(h) {}
+        : header(h), heartbeat(h->lastHeartbeat) {}
 
     void Run() {
-        header->decoderState = STATE_IDLE;
-        Logger::Info("Warm audio decoder ready - waiting for commands");
-
-        while (!header->shouldExit) {
-            heartbeat.MaybeUpdate();
-
-            uint32_t cmd = header->command;
-
-            if (cmd == CMD_NONE) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                continue;
-            }
-
-            switch (cmd) {
-            case CMD_PLAY:
-                HandlePlayCommand();
-                break;
-
-            case CMD_STOP:
-                HandleStopCommand();
-                break;
-
-            case CMD_SEEK:
-                HandleSeekCommand();
-                break;
-
-            case CMD_PAUSE:
-                Logger::Info("Pause command TODO");
-                header->command = CMD_NONE;
-                header->commandAck = 1;
-                break;
-
-            default:
-                Logger::Error(std::format("Unknown command: {}", cmd));
-                header->command = CMD_NONE;
-                header->commandAck = 1;
-                break;
-            }
-        }
-
-        Logger::Info("Audio decoder shutting down");
+        RunCommandLoop(*header, heartbeat,
+            [this] { HandlePlayCommand(); },
+            [this] { HandleStopCommand(); },
+            [this] { HandleSeekCommand(); });
     }
 
 private:
     void HandlePlayCommand() {
-        std::string videoPath = header->videoPath;
+        std::string videoPath = header->audioPath;
         bool loop = (header->loopEnabled != 0);
 
         Logger::Info(std::format("Play command: path='{}', loop={}",
@@ -1344,54 +1058,14 @@ int main(int argc, char* argv[]) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
-    if (!Logger::Init()) {
-        std::cerr << "Warning: Failed to initialize debug logging" << std::endl;
-    }
+    const int result = RunDecoderProcess<SharedAudioControl>(argc, argv, "MediaFramework_AudioDecoder.log",
+        [](SharedAudioControl& header, void*) {
+            header.isPlaying = 0;
 
-    Logger::Info("========== MediaFramework Warm Audio Decoder Starting ==========");
-
-    if (argc < 2) {
-        Logger::Error("Usage: AudioDecoder.exe <shared_mem_name>");
-        CoUninitialize();
-        return 1;
-    }
-
-    std::string sharedMemName = argv[1];
-
-    SharedMemoryMap sharedMem(sharedMemName);
-    if (!sharedMem.IsValid()) {
-        Logger::Error(std::format("Failed to open shared memory: {}", sharedMemName));
-        CoUninitialize();
-        return 1;
-    }
-
-    auto* header = sharedMem.GetHeader();
-
-    // Initialize header state
-    header->shouldExit = 0;
-    header->isPlaying = 0;
-    header->decoderState = STATE_INITIALIZING;
-    header->errorCode = 0;
-    header->errorMessage[0] = '\0';
-    header->command = CMD_NONE;
-    header->commandAck = 0;
-    header->lastHeartbeat = GetTickCountMilliseconds();
-
-    Logger::Info("Shared memory initialized, entering warm audio decoder loop");
-
-    // Run warm audio decoder manager
-    try {
-        WarmAudioDecoderManager manager(header);
-        manager.Run();
-    }
-    catch (const std::exception& e) {
-        Logger::Error(std::format("Exception in audio decoder manager: {}", e.what()));
-        header->decoderState = STATE_ERROR;
-        strncpy_s(header->errorMessage, sizeof(header->errorMessage), e.what(), _TRUNCATE);
-    }
-
-    Logger::Info("========== MediaFramework Audio Decoder Exiting ==========");
+            WarmAudioDecoderManager manager(&header);
+            manager.Run();
+        });
 
     CoUninitialize();
-    return 0;
+    return result;
 }

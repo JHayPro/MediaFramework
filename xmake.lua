@@ -114,7 +114,7 @@ target("MediaFramework")
     set_configvar("MF_PATCH", "0")
     add_files("$(builddir)/generated/MediaFramework/version.rc", {always_added = true})
     add_includedirs("$(builddir)/generated/MediaFramework", "MediaFramework/src",
-                    "MediaFramework/header", "MediaFramework/include")
+                    "MediaFramework/header", "MediaFramework/include", "Shared")
     set_pcxxheader("MediaFramework/header/PCH.h")
 
 for _, name in ipairs({"DynamicTextures", "MediaLoadScreens", "VideoOverlay"}) do
@@ -187,7 +187,7 @@ for _, name in ipairs({"AudioDecoder", "VideoDecoder"}) do
         set_configvar("MF_MINOR", "1")
         set_configvar("MF_PATCH", "0")
         add_files(generated .. "/version.rc", {always_added = true})
-        add_includedirs(generated, name .. "/src", name .. "/header")
+        add_includedirs(generated, name .. "/src", name .. "/header", "Shared")
         set_pcxxheader(name .. "/header/pch.h")
     end)
 end
