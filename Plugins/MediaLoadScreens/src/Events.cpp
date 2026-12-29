@@ -99,9 +99,15 @@ public:
 					MediaCommandPacket commands[16];
 					uint32_t commandCount = 0;
 
+					// The folder INI is located from this path, so media without its own INI still needs one
+					std::string iniPath = selectedMediaDescriptor.iniPath;
+					if (iniPath.empty()) {
+						iniPath = std::filesystem::path(selectedMediaDescriptor.primaryPath).replace_extension(".ini").string();
+					}
+
 					MF_Result result = MF_ParseMediaINI(
 						parentIniPath.string().c_str(),
-						selectedMediaDescriptor.iniPath,
+						iniPath.c_str(),
 						commands,
 						16,
 						&commandCount);

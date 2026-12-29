@@ -102,7 +102,8 @@ struct MediaInstance
     // Rendering: MODE determines HOW, STAGE determines WHEN, Menu determines WHERE
     RenderMode renderMode{ RenderMode::Fullscreen };
     RenderPipelineStage renderStage{ RenderPipelineStage::Post };
-	HookedMenuName hookedMenu;
+	HookedMenuName hookedMenu{ HookedMenuName::LoadingMenu };
+	LoadScreenHoldParams hold{};
 
     float renderX{ 0.0f };
     float renderY{ 0.0f };

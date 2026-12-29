@@ -102,7 +102,8 @@ extern "C"
         SetVolume,
         SetFade,
         SetRenderMode,
-        RegisterCallback
+        RegisterCallback,
+        SetLoadScreenHold
     };
 
     /* ---- Command parameter structs ---- */
@@ -186,6 +187,22 @@ extern "C"
 		ScaleMode scaleMode;
 	};
 
+    enum class LoadScreenHoldMode : uint32_t
+    {
+        Off,
+        UntilKey,        // Wait for the continue key once loading has finished
+        UntilMediaEnds,  // Wait for the video to play through once
+    };
+
+    // Only affects media created while the loading screen is open
+    struct LoadScreenHoldParams
+    {
+        uint32_t size; // Set to sizeof(LoadScreenHoldParams)
+        LoadScreenHoldMode mode;
+        uint32_t continueKey; // Windows virtual-key code; Esc and gamepad A are always accepted
+        char prompt[96];      // UTF-8, shown for UntilKey; empty shows nothing
+    };
+
 	struct InputParams
 	{
 		bool continueKey;
@@ -219,9 +236,11 @@ extern "C"
             RenderModeParams renderMode;
             CallbackParams callback;
             audioPositionParams audioPosition; // If needed, though not in original commands
+            LoadScreenHoldParams loadScreenHold;
             uint8_t reserved[128]; // For future param types, max size
         } params;
     };
+    static_assert(sizeof(LoadScreenHoldParams) <= 128, "Command params must not grow the packet");
 
     /* =========================================================
    INI PARSING API (NEW)

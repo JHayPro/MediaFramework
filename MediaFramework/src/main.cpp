@@ -6,6 +6,7 @@
 #include "MediaFrameworkAPI.h"
 #include "MediaFrameworkMenu.h"
 #include "LoadingMenuVideoSupport.h"
+#include "LoadScreenHold.h"
 #include "PluginEntry.h"
 
 HANDLE g_jobHandle = NULL;
@@ -50,6 +51,7 @@ void MessageHandler(F4SE::MessagingInterface::Message* msg)
 	 switch (msg->type) {
 	 case F4SE::MessagingInterface::kGameDataReady:
 	 	{
+	 		LoadScreenHold::RegisterMenuSink();
 	 		auto ui = RE::UI::GetSingleton();
 	 		if (ui) {
 	 			ui->RegisterMenu(
@@ -94,6 +96,10 @@ F4SE_EXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* const a_f4se
 
 	if (!LoadingMenuVideo::InstallHooks()) {
 		logger::error("Failed to install LoadingMenuVideo hooks");
+		return false;
+	}
+
+	if (!LoadScreenHold::Install()) {
 		return false;
 	}
 

@@ -6,6 +6,7 @@
 #include "MediaFrameworkMenu.h"
 #include "Globals.h"
 #include "LoadingMenuVideoSupport.h"
+#include "LoadScreenHold.h"
 #include "VideoQuad.h"
 
 /**
@@ -98,6 +99,8 @@ void RenderVideosAtStage(RenderPipelineStage stage, ID3D11DeviceContext* ctx)
 HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags)
 {
     try {
+        LoadScreenHold::Update();
+
         ComPtr<ID3D11Device> device;
         if (FAILED(swapChain->GetDevice(__uuidof(ID3D11Device),
                 reinterpret_cast<void**>(device.GetAddressOf())))) {
@@ -172,6 +175,9 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
         // Render TextureSwap and Post stages via direct D3D11
         RenderVideosAtStage(RenderPipelineStage::TextureSwap, ctx.Get());
         RenderVideosAtStage(RenderPipelineStage::Post, ctx.Get());
+
+        // Last, so the load screen fade covers the SWF and every render stage
+        LoadScreenHold::DrawFade(device.Get(), ctx.Get(), swapChain);
         
         // PreUI renders via ShaderFX: UI::AdvanceMenus → menu->CacheShaderFXQuadsForRenderer_Impl
         // LoadingScreen renders via ShaderFX: LoadingMenu::AdvanceMovie → BSGFxShaderFXTarget::AppendShaderFXInfos

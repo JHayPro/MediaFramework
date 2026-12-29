@@ -279,6 +279,25 @@ static MF_Result MediaCommand_Internal(
                 }
                 break;
             }
+            case MediaCommandType::SetLoadScreenHold: {
+                const LoadScreenHoldParams& hold = cmd.params.loadScreenHold;
+                if (hold.size != sizeof(LoadScreenHoldParams)) {
+                    return MF_Result::InvalidArgument;
+                }
+                instance->hold = hold;
+                instance->hold.prompt[sizeof(instance->hold.prompt) - 1] = '\0';
+                // A looping video never ends; Play reads this, so the command has to precede it
+                if (hold.mode == LoadScreenHoldMode::UntilMediaEnds) {
+                    instance->loop = false;
+                }
+                // The prompt lives in the loading menu SWF, which a fullscreen Post video would cover
+                if (hold.mode == LoadScreenHoldMode::UntilKey && instance->hold.prompt[0] != '\0' &&
+                    instance->renderStage == RenderPipelineStage::Post && instance->renderMode == RenderMode::Fullscreen) {
+                    instance->renderStage = RenderPipelineStage::MenuHook;
+                    logger::info("Instance {} renders through MenuHook instead of Post so the continue prompt is visible", instanceHandle);
+                }
+                break;
+            }
             default:
                 return MF_Result::Unsupported;
         }

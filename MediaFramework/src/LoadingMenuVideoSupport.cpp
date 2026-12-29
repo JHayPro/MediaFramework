@@ -1,5 +1,6 @@
 // LoadingMenuVideoSupport.cpp (MediaFramework)
 #include "LoadingMenuVideoSupport.h"
+#include "LoadScreenHold.h"
 #include "D3DUtils.h"
 #include "SharedMemoryUtils.h"
 #include "Globals.h"
@@ -156,6 +157,8 @@ namespace LoadingMenuVideo
         if (instance && instance->id != s_lastInstanceHandle)
         {
             CleanupEngineTexture();           // Clean up previous video
+            // A new movie can reuse the previous movie's address, so the pointer alone can't detect it
+            g_loadingMenuState.layoutMovie = nullptr;
             s_lastInstanceHandle = instance->id;
             logger::info("LoadingMenuVideo: New loading video instance detected ({})", instance->id);
         }
@@ -248,6 +251,8 @@ namespace LoadingMenuVideo
 
     void HookedAdvanceMovie(RE::IMenu* menu, float a_deltaTime, std::uint64_t a_currentTime)
     {
+        LoadScreenHold::OnAdvanceMovie(menu);
+
         {
             std::scoped_lock videoLock(g_videoMutex);
             UpdateLoadingVideoFrame(menu);

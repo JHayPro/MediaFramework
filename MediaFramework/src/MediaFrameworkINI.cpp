@@ -18,11 +18,28 @@ namespace MediaFramework::INI
 
         std::string line;
         std::string currentSection;
+        bool firstLine = true;
 
         while (std::getline(file, line))
         {
+            if (std::exchange(firstLine, false) && line.starts_with("\xEF\xBB\xBF")) {
+                line.erase(0, 3);
+            }
+            // Text pasted from documents carries non-breaking spaces, which would hide a [Section] header
+            for (auto pos = line.find("\xC2\xA0"); pos != std::string::npos; pos = line.find("\xC2\xA0", pos)) {
+                line.replace(pos, 2, " ");
+            }
+
             line = Parsers::Trim(line);
-            if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+            if (line.empty() || line[0] == ';' || line[0] == '#' || line.starts_with("//")) continue;
+
+            // Trailing // comment; requires a space before it so values such as URLs survive
+            for (auto pos = line.find("//"); pos != std::string::npos; pos = line.find("//", pos + 2)) {
+                if (line[pos - 1] == ' ' || line[pos - 1] == '\t') {
+                    line = Parsers::Trim(line.substr(0, pos));
+                    break;
+                }
+            }
 
             if (line[0] == '[')
             {
@@ -147,7 +164,9 @@ namespace MediaFramework::INI
         bool spatialAudio = false;
 
         // [Input]
-        bool continueKey = false;
+        LoadScreenHoldMode holdMode = LoadScreenHoldMode::Off;
+        std::string continueKeyName = "Enter";
+        std::string continuePrompt = "Press {key} to continue";
         bool allowSkip = false;
 
         // [Loading Menu]
@@ -156,6 +175,62 @@ namespace MediaFramework::INI
         bool enableTextHint = false;
         std::string textHintString;
     };
+
+    // Accepts Enter, Space, Tab, Backspace, Shift, Ctrl, Esc, a letter, a digit or F1-F24
+    static std::optional<uint32_t> ParseKeyName(const std::string& name)
+    {
+        std::string key = name;
+        for (char& c : key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+
+        static const std::unordered_map<std::string, uint32_t> named = {
+            {"ENTER", VK_RETURN}, {"RETURN", VK_RETURN}, {"SPACE", VK_SPACE}, {"TAB", VK_TAB},
+            {"BACKSPACE", VK_BACK}, {"SHIFT", VK_SHIFT}, {"CTRL", VK_CONTROL}, {"CONTROL", VK_CONTROL},
+            {"ESC", VK_ESCAPE}, {"ESCAPE", VK_ESCAPE}
+        };
+        if (const auto it = named.find(key); it != named.end()) {
+            return it->second;
+        }
+
+        if (key.size() == 1 && std::isalnum(static_cast<unsigned char>(key[0]))) {
+            return static_cast<uint32_t>(key[0]);  // VK codes for A-Z and 0-9 match ASCII
+        }
+
+        if (key.size() > 1 && key[0] == 'F' && key.find_first_not_of("0123456789", 1) == std::string::npos) {
+            const int number = Parsers::ParseInt(key.substr(1));
+            if (number >= 1 && number <= 24) {
+                return VK_F1 + number - 1;
+            }
+        }
+
+        return std::nullopt;
+    }
+
+    static MediaCommandPacket BuildLoadScreenHoldPacket(const ParsedConfig& config)
+    {
+        MediaCommandPacket command{};
+        command.type = MediaCommandType::SetLoadScreenHold;
+
+        auto& hold = command.params.loadScreenHold;
+        hold.size = sizeof(LoadScreenHoldParams);
+        hold.mode = config.holdMode;
+
+        std::string keyName = config.continueKeyName;
+        auto key = ParseKeyName(keyName);
+        if (!key) {
+            logger::warn("Unknown ContinueKey '{}', using Enter", keyName);
+            keyName = "Enter";
+            key = VK_RETURN;
+        }
+        hold.continueKey = *key;
+
+        std::string prompt = config.continuePrompt;
+        if (const auto pos = prompt.find("{key}"); pos != std::string::npos) {
+            prompt.replace(pos, 5, keyName);
+        }
+        strncpy_s(hold.prompt, sizeof(hold.prompt), prompt.c_str(), _TRUNCATE);
+
+        return command;
+    }
 
     static void BuildCommandPackets(const ParsedConfig& config, 
                                     std::vector<MediaCommandPacket>& outCommands,
@@ -206,6 +281,11 @@ namespace MediaFramework::INI
             renderCmd.params.renderMode.scaleMode = config.scaleMode;;
             
             outCommands.push_back(renderCmd);
+        }
+
+        // Must follow SetRenderMode and precede Play
+        if (config.holdMode != LoadScreenHoldMode::Off) {
+            outCommands.push_back(BuildLoadScreenHoldPacket(config));
         }
 
         // 4. Play command (auto-start)
@@ -418,13 +498,41 @@ namespace MediaFramework::INI
 
         /* ========== [Input] Section ========== */
 
-        schema.AddField<bool>(
-            "Input", "ContinueKey", 1, false,
-            &config.continueKey,
-            [](const IniValue& v, bool& out, const SchemaContext&)
+        schema.AddField<LoadScreenHoldMode>(
+            "Input", "HoldLoadScreen", 1, LoadScreenHoldMode::Off,
+            &config.holdMode,
+            [](const IniValue& v, LoadScreenHoldMode& out, const SchemaContext&)
             {
                 if (!v.exists) return;
-                out = !Parsers::Trim(v.raw).empty();
+
+                static const std::unordered_map<std::string, LoadScreenHoldMode> mapping = {
+                    {"Off", LoadScreenHoldMode::Off},
+                    {"UntilKey", LoadScreenHoldMode::UntilKey},
+                    {"UntilMediaEnds", LoadScreenHoldMode::UntilMediaEnds}
+                };
+
+                out = Parsers::ParseEnum(v.raw, mapping, LoadScreenHoldMode::Off);
+            }
+        );
+
+        schema.AddField<std::string>(
+            "Input", "ContinueKey", 1, "Enter",
+            &config.continueKeyName,
+            [](const IniValue& v, std::string& out, const SchemaContext&)
+            {
+                if (!v.exists || v.raw.empty()) return;
+                out = Parsers::Trim(v.raw);
+            }
+        );
+
+        // An empty value hides the prompt
+        schema.AddField<std::string>(
+            "Input", "ContinuePrompt", 1, "Press {key} to continue",
+            &config.continuePrompt,
+            [](const IniValue& v, std::string& out, const SchemaContext&)
+            {
+                if (!v.exists) return;
+                out = Parsers::Trim(v.raw);
             }
         );
 

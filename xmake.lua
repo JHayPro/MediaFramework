@@ -99,6 +99,7 @@ target("MediaFramework")
     add_rules("win.sdk.resource", "deploy.fallout")
     add_deps("commonlibf4")
     add_packages("directxtex", "minhook")
+    add_syslinks("xinput9_1_0")
     add_defines("MEDIAFRAMEWORK_EXPORTS")
     add_files("MediaFramework/src/**.cpp")
     add_headerfiles("MediaFramework/src/**.h",
