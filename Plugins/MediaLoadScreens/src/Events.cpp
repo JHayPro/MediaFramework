@@ -9,6 +9,59 @@ std::mutex g_mediaQueueMutex;
 std::random_device rd;
 std::mt19937 gen(rd());
 
+bool QueueMedia(const std::filesystem::path& path, bool recursive, int priority, const LoadScreenMediaArgs& args)
+{
+	// Heap allocated: MediaDescriptor is too large to keep an array of them on the stack
+	std::vector<MediaDescriptor> descs(128);
+	uint32_t count = 0;
+
+	if (MF_DiscoverMedia(path.string().c_str(), recursive, descs.data(), static_cast<uint32_t>(descs.size()), &count) != MF_Result::Ok) {
+		logger::warn("MF_DiscoverMedia was unsuccessful for {}", path.string());
+		return false;
+	}
+
+	bool queued = false;
+	std::lock_guard<std::mutex> lock(g_mediaQueueMutex);
+	for (uint32_t i = 0; i < count; ++i) {
+		// Audio without a matching video or image has no primary file and cannot be played
+		if (descs[i].primaryPath[0] == '\0') {
+			continue;
+		}
+		mediaQueue[priority].emplace_back(LoadScreenMedia{ descs[i], args });
+		queued = true;
+	}
+
+	if (!queued) {
+		logger::warn("No playable media found in {}", path.string());
+	}
+	return queued;
+}
+
+static bool HasQueuedMedia()
+{
+	std::lock_guard<std::mutex> lock(g_mediaQueueMutex);
+	return std::any_of(mediaQueue.begin(), mediaQueue.end(), [](const auto& queue) { return !queue.empty(); });
+}
+
+static LoadScreenMedia TakeQueuedMedia()
+{
+	std::lock_guard<std::mutex> lock(g_mediaQueueMutex);
+	for (int priority = 4; priority >= 0; --priority) {
+		auto& queue = mediaQueue[priority];
+		if (!queue.empty()) {
+			std::uniform_int_distribution<std::size_t> dis(0, queue.size() - 1);
+			const auto index = dis(gen);
+			LoadScreenMedia selected = queue[index];
+			if (!selected.args.persistent) {
+				std::swap(queue[index], queue.back());
+				queue.pop_back();
+			}
+			return selected;
+		}
+	}
+	return {};
+}
+
 /** @brief Event sink for loading menu open/close. */
 class LoadingMenuSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
 {
@@ -19,6 +72,16 @@ public:
 		std::string menuName = ev.menuName.c_str();
 		if (menuName == "LoadingMenu") {
 			if (ev.opening) {
+				// Stop any previous worker first; joining it while g_menuOpen is true would hang
+				g_menuOpen.store(false);
+				if (g_checkThread.joinable()) {
+					g_checkThread.join();
+				}
+
+				if (!HasQueuedMedia()) {
+					return RE::BSEventNotifyControl::kContinue;
+				}
+
 				DecoderCreateParams decParams = { sizeof(DecoderCreateParams), DecoderComposition{ DecoderVisualType::Video, AudioType::Enabled } };
 				if (MF_CreateDecoder(&decParams, &g_decoderHandle) != MF_Result::Ok) {
 					logger::error("Failed to create decoder");
@@ -26,27 +89,11 @@ public:
 				}
 
 				g_menuOpen.store(true);
-				if (g_checkThread.joinable()) {
-					g_checkThread.join();
-				}
 
 				DecoderHandle decoderHandle = g_decoderHandle;
 
 				g_checkThread = std::thread([decoderHandle]() {
-					LoadScreenMedia selectedLoadScreenMedia;
-
-					for (int priority = 4; priority >= 0; --priority) {
-						if (!mediaQueue[priority].empty()) {
-							std::uniform_int_distribution<> dis(0, mediaQueue[priority].size() - 1);
-							int index = dis(gen);
-							selectedLoadScreenMedia = mediaQueue[priority][index];
-							if (!selectedLoadScreenMedia.args.persistent) {
-								std::swap(mediaQueue[priority][index], mediaQueue[priority].back());
-								mediaQueue[priority].pop_back();
-							}
-							break;
-						}
-					}
+					const LoadScreenMedia selectedLoadScreenMedia = TakeQueuedMedia();
 					MediaDescriptor selectedMediaDescriptor = selectedLoadScreenMedia.mediaDescriptor;
 
 					MediaCommandPacket commands[16];

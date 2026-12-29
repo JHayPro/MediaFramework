@@ -16,6 +16,6 @@ extern "C"
 
 namespace MediaLoadScreensPapyrus
 {
-	bool QueueMediaFileOrFolder(std::monostate, RE::BSScript::structure_wrapper<"MediaLoadScreens", "MediaLoadScreensOptions"> options, std::string path, int version, int priority);
+	bool QueueMediaFileOrFolder(std::monostate, std::optional<RE::BSScript::structure_wrapper<"MediaLoadScreens", "MediaLoadScreensOptions">> options, std::string path, int version, int priority);
 	void test(std::monostate);
 }

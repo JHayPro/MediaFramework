@@ -15,7 +15,7 @@ F4SE_EXPORT bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface* a_f4se, F4
 	}
 
 	const auto ver = a_f4se->RuntimeVersion();
-	if (ver != F4SE::RUNTIME_1_10_163) {
+	if (ver != F4SE::RUNTIME_1_10_163 && ver != F4SE::RUNTIME_1_11_240) {
 		logger::critical("unsupported runtime v{}", ver.string());
 		return false;
 	}
@@ -28,8 +28,9 @@ F4SE_EXPORT bool F4SEAPI F4SEPlugin_Query(const F4SE::QueryInterface* a_f4se, F4
 /** @brief F4SE plugin load entry point. */
 F4SE_EXPORT bool F4SEAPI F4SEPlugin_Load(const F4SE::LoadInterface* const a_f4se)
 {
-    if (a_f4se->IsEditor() || a_f4se->RuntimeVersion() != F4SE::RUNTIME_1_10_163) {
-        logger::critical("unsupported editor or runtime v{}", a_f4se->RuntimeVersion().string());
+    const auto ver = a_f4se->RuntimeVersion();
+    if (a_f4se->IsEditor() || (ver != F4SE::RUNTIME_1_10_163 && ver != F4SE::RUNTIME_1_11_240)) {
+        logger::critical("unsupported editor or runtime v{}", ver.string());
         return false;
     }
     F4SE::Init(a_f4se, { .trampoline = true, .trampolineSize = 32 * 8 });
@@ -59,7 +60,7 @@ F4SE_EXPORT constinit auto F4SEPlugin_Version = []() noexcept {
     data.UsesSigScanning(false);
     data.HasNoStructUse(false);
 
-    data.CompatibleVersions({ F4SE::RUNTIME_1_10_163 });
+    data.CompatibleVersions({ F4SE::RUNTIME_1_10_163, F4SE::RUNTIME_1_11_240 });
 
     return data;
 }();

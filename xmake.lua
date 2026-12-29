@@ -52,12 +52,32 @@ rule("deploy.fallout")
             end
         end
 
-        for _, file in ipairs(files) do
+        local function deploy(file, output)
             assert(os.isfile(file), "Missing deployment file: " .. file)
-            local output = path.join(destination, path.filename(file))
             if not os.isfile(output) or hash.sha256(file) ~= hash.sha256(output) then
-                print("Copying %s to %s", path.filename(file), destination)
+                print("Copying %s to %s", path.filename(file), path.directory(output))
                 os.cp(file, output)
+            end
+        end
+
+        for _, file in ipairs(files) do
+            deploy(file, path.join(destination, path.filename(file)))
+        end
+
+        -- Scripts, ESP and SWF files; every plugin depends on MediaFramework
+        if target:name() == "MediaFramework" then
+            local sourcedir = path.join(os.projectdir(), "Data")
+            for _, file in ipairs(os.files(path.join(sourcedir, "**"))) do
+                deploy(file, path.join(datadir, path.relative(file, sourcedir)))
+            end
+
+            -- Folders the plugins read media from; you add the media files yourself
+            for _, folder in ipairs({
+                "MediaFramework_Media/MediaLoadScreens/MediaLoadScreens_GlobalVideos",
+                "MediaFramework_Media/MediaLoadScreens/ALR_Video",
+                "MediaFramework_Media/VideoOverlay"
+            }) do
+                os.mkdir(path.join(destination, folder))
             end
         end
     end)

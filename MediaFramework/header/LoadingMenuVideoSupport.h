@@ -47,7 +47,7 @@ namespace LoadingMenuVideo
         }
     };
     
-    extern LoadingMenuState g_loadingMenuState;
+    extern LoadingMenuState& g_loadingMenuState;
     extern std::mutex g_loadingMenuMutex;
     
     // Hooks

@@ -6,33 +6,26 @@ void MediaLoadScreensPapyrus::test(std::monostate){
 }
 
 
-bool MediaLoadScreensPapyrus::QueueMediaFileOrFolder(std::monostate, RE::BSScript::structure_wrapper<"MediaLoadScreens", "MediaLoadScreensOptions"> options, std::string path, int version, int priority)
+bool MediaLoadScreensPapyrus::QueueMediaFileOrFolder(std::monostate, std::optional<RE::BSScript::structure_wrapper<"MediaLoadScreens", "MediaLoadScreensOptions">> options, std::string path, int version, int priority)
 {
-	auto fullPath = parentMediaPath / path;
 	if (path.empty()) {
 		logger::warn("QueueMediaFile: empty path");
 		return false;
 	}
 
-	MediaDescriptor descs[128]{};
-	uint32_t count = 0;
-
-	if (MF_DiscoverMedia(fullPath.string().c_str(), false, descs, 128, &count) != MF_Result::Ok || count == 0) {
-		logger::warn("MF_DiscoverMedia was unsuccessful for {}", fullPath.string());
+	if (priority < 0 || priority >= static_cast<int>(mediaQueue.size())) {
+		logger::warn("QueueMediaFile: priority {} is outside 0-{}", priority, mediaQueue.size() - 1);
+		return false;
 	}
 
 	auto getBool = [&](std::string_view name, bool def) -> bool {
-		return options.find<bool>(name).value_or(def);
+		return options ? options->find<bool>(name).value_or(def) : def;
 	};
 
 	bool persistentPerInstance = getBool("persistentPerInstance", false);
 	bool persistentCrossInstance = getBool("persistentCrossInstance", false);
 
-	std::lock_guard<std::mutex> lock(g_mediaQueueMutex);
-	for (uint32_t i = 0; i < count; ++i) 
-		mediaQueue[priority].emplace_back(LoadScreenMedia{descs[i], LoadScreenMediaArgs{persistentPerInstance , persistentCrossInstance}});
-
-	return true;
+	return QueueMedia(parentMediaPath / path, false, priority, LoadScreenMediaArgs{persistentPerInstance , persistentCrossInstance});
 }
 
 extern "C" bool QueueMediaFolderALR(const char* folderPath, int priority)

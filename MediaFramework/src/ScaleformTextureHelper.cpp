@@ -116,13 +116,19 @@ bool ScaleformTextureHelper::CreateBSGraphicsTexture(ID3D11Device* device, uint3
 bool ScaleformTextureHelper::CreateNiWrapper()
 {
 	if (!niTexture) {
-		RE::BSTSmartPointer<RE::BSResource::Stream> emptyStream;
-		emptyStream.reset(new RE::BSResource::Archive2::ReaderStream());
-		emptyStream->totalSize = 0;
-		emptyStream->flags = 0;
+		// ReaderStream is 0x40 bytes on OG but 0x48 on AE, where the refcount also moves,
+		// so CommonLib's definition can't be used. All-zero members are valid for both.
+		auto* stream = static_cast<std::uintptr_t*>(RE::calloc(1, 0x48));
+		if (!stream) {
+			logger::error("ScaleformTextureHelper: Failed to allocate texture stream");
+			return false;
+		}
+		*stream = RE::BSResource::Archive2::ReaderStream::VTABLE[0].address();
 
-		niTexture = RE::NiPointer<RE::NiTexture>(
-			RE::NiTexture::Create(emptyStream, "PAIndicatorLineMask_d.DDS", false, false, false));
+		// Hand over the raw pointer so only the engine touches the refcount (NiTexture owns it)
+		niTexture = RE::NiPointer<RE::NiTexture>(RE::NiTexture::Create(
+			reinterpret_cast<RE::BSTSmartPointer<RE::BSResource::Stream>&>(stream),
+			"PAIndicatorLineMask_d.DDS", false, false, false));
 
 		if (!niTexture) {
 			logger::error("ScaleformTextureHelper: Failed to create NiTexture wrapper");

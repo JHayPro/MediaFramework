@@ -6,11 +6,11 @@
 
 namespace LoadingMenuVideo
 {
-    LoadingMenuState g_loadingMenuState;
+    LoadingMenuState& g_loadingMenuState = *new LoadingMenuState();
     std::mutex g_loadingMenuMutex;
   
     // Hook targets
-    using AdvanceMovie_t = void (*)(RE::IMenu* menu, float a_deltaTime, std::uint32_t a_currentTime);
+    using AdvanceMovie_t = void (*)(RE::IMenu* menu, float a_deltaTime, std::uint64_t a_currentTime);
     AdvanceMovie_t OriginalAdvanceMovie = nullptr;
   
     using AppendShaderFXInfos_t = void (*)(RE::BSGFxShaderFXTarget*, RE::BSTArray<RE::UIShaderFXInfo>& colorFXInfos, RE::BSTArray<RE::UIShaderFXInfo>& backgroundFXInfos);
@@ -336,7 +336,7 @@ namespace LoadingMenuVideo
         }
     }
 
-    void HookedAdvanceMovie(RE::IMenu* menu, float a_deltaTime, std::uint32_t a_currentTime)
+    void HookedAdvanceMovie(RE::IMenu* menu, float a_deltaTime, std::uint64_t a_currentTime)
     {
         {
             std::scoped_lock videoLock(g_videoMutex);
@@ -406,9 +406,8 @@ namespace LoadingMenuVideo
     {
         logger::info("LoadingMenuVideo: Installing hooks...");
       
-        // PSEUDO: Get LoadingMenu::AdvanceMovie address (or GameMenuBase::AdvanceMovie if shared)
-        // e.g., via pattern scan: "48 8B C4 48 89 58 08 48 89 70 10" or RelocAddr(0x123456)
-		uintptr_t advanceMovieAddr = REL::ID(618896).address();
+        // LoadingMenu::AdvanceMovie (LoadingMenu vtable slot 4); IDs are { OG, AE }
+		uintptr_t advanceMovieAddr = REL::VariantID{ 618896, 2249218 }.address();
       
         if (!advanceMovieAddr) {
             logger::error("LoadingMenuVideo: Failed to find AdvanceMovie");
@@ -430,9 +429,7 @@ namespace LoadingMenuVideo
       
         logger::info("LoadingMenuVideo: AdvanceMovie hooked at 0x{:X}", advanceMovieAddr);
       
-        // PSEUDO: Get BSGFxShaderFXTarget::AppendShaderFXInfos address
-        // e.g., from vtable offset (assuming index 0x10 or pattern scan)
-		uintptr_t appendShaderFXAddr = REL::ID(544646).address();
+		uintptr_t appendShaderFXAddr = RE::ID::BSGFxShaderFXTarget::AppendShaderFXInfos.address();
       
         if (!appendShaderFXAddr) {
             logger::error("LoadingMenuVideo: Failed to find AppendShaderFXInfos");

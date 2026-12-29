@@ -22,11 +22,11 @@ static std::string GetMediaFolderPath()
     else
     {
         logger::error("VideoOverlay: Failed to get DLL module handle");
-        return "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Fallout 4\\Data\\F4SE\\Plugins\\ALR-V_Videos";
+        return "Data\\F4SE\\Plugins\\MediaFramework_Media\\VideoOverlay";
     }
 
     fs::path dllFile(dllPath);
-    return (dllFile.parent_path() / "ALR-V_Videos").string();
+    return (dllFile.parent_path() / "MediaFramework_Media" / "VideoOverlay").string();
 }
 
 /** @brief Event sink for loading menu open/close. */
@@ -61,22 +61,24 @@ public:
                     return RE::BSEventNotifyControl::kContinue;
                 }
 
-                g_videoEnabled.store(true);
+                g_videoEnabled.store(false);
                 if (g_checkThread.joinable()) {
                     g_checkThread.join();
                 }
+                g_videoEnabled.store(true);
 
                 g_checkThread = std::thread([]() {
                     const std::string folder = GetMediaFolderPath();
-					MF_OpenRenderMenu(); 
-
-                    MediaDescriptor descs[256]{};
+                    // Heap allocated: too large for the stack
+                    std::vector<MediaDescriptor> descs(256);
                     uint32_t count = 0;
 
-                    if (MF_DiscoverMedia(folder.c_str(), false, descs, 256, &count) != MF_Result::Ok || count == 0) {
+                    if (MF_DiscoverMedia(folder.c_str(), false, descs.data(), static_cast<uint32_t>(descs.size()), &count) != MF_Result::Ok || count == 0) {
                         logger::warn("VideoOverlay: No media found via discovery in {}", folder);
                         return;
                     }
+
+                    MF_OpenRenderMenu();
 
                     // Select test0.mp4 specifically (fallback to first if missing)
                     MediaDescriptor selectedMediaDescriptor{};

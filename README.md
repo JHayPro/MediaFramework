@@ -47,4 +47,8 @@ xmake project -k vsxmake -m "debug" -y -a x64 build\VisualStudio
 xmake -r
 ```
 
+## Deploy to Fallout 4
+
+Set the `Fallout4Path` environment variable to your game folder (the one containing `Data`). Each build then copies the DLLs and everything under `Data\` into the game, and creates the media folders under `Data\F4SE\Plugins\MediaFramework_Media`. Files in the repo overwrite the game's copies.
+
 License: Source-available. Redistribution of the mod or modified versions is not permitted without permission.

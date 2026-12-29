@@ -276,7 +276,7 @@ struct MediaInstance
 };
 
 extern std::atomic<uint64_t> g_preUIMenuRefCount;
-extern std::unordered_map<uint64_t, MediaInstance> g_mediaInstances;
+extern std::unordered_map<uint64_t, MediaInstance>& g_mediaInstances;
 extern std::atomic<uint64_t> g_nextMediaInstanceId;
 
 /** @brief Global shared resources (shaders, etc.). */
