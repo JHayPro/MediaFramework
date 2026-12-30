@@ -1,4 +1,4 @@
 [submodule "external/CommonLibF4"]
 	path = external/CommonLibF4
-	url = https://github.com/JHayPro/CommonLibF4
-	branch = DM-FO4-Texture-Signatures
+	url = https://github.com/Dear-Modding-FO4/commonlibf4.git
+	branch = main
