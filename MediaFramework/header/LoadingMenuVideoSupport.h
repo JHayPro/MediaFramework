@@ -9,8 +9,6 @@ namespace LoadingMenuVideo
     // State tracking for loading menu video
     struct LoadingMenuState
     {
-        RE::IMenu* loadingMenuPtr = nullptr;
-
         ScaleformTextureHelper texture;
         uint64_t currentInstanceHandle = 0;  // Instance the texture was created for
 

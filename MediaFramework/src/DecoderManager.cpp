@@ -131,22 +131,28 @@ bool PlayVideoOnDecoder(Decoder& decoder, MediaInstance& instance)
     strncpy_s(decoder.videoHeader->videoPath, sizeof(decoder.videoHeader->videoPath),
         instance.mediaPath.c_str(), _TRUNCATE);
     decoder.videoHeader->seekFrame = instance.startFrame;
-    decoder.videoHeader->loopEnabled = instance.loop ? 1 : 0;
+    decoder.videoHeader->loopEnabled = static_cast<uint32_t>(instance.repeatMode);
+    decoder.videoHeader->reversePlayback = 0;
+    decoder.videoHeader->stopAtBoundary = 0;
     decoder.videoHeader->targetFPS = 0.0f;  // Use native FPS
     
     // Clear previous state
     decoder.videoHeader->isReady = 0;
     decoder.videoHeader->frameIndex = 0;
     decoder.videoHeader->absoluteFrame = instance.startFrame >= 0 ? instance.startFrame : 0;
+    decoder.videoHeader->videoDuration = 0.0f;
+    decoder.videoHeader->videoPosition = 0.0f;
     decoder.lastFrameIndex = -1;
+    // The previous video's error must not be read as this one's while the decoder is still opening it
+    decoder.videoHeader->decoderState = STATE_IDLE;
     
     if (!SendCommand(*decoder.videoHeader, CMD_PLAY)) {
         logger::error("Timeout waiting for video play command acknowledgment on decoder {}", decoder.id);
         return false;
     }
     
-    logger::info("Decoder {}: Playing video '{}' from frame {} (loop={})",
-        decoder.id, instance.mediaPath, instance.startFrame, instance.loop);
+    logger::info("Decoder {}: Playing video '{}' from frame {} (repeat={})",
+        decoder.id, instance.mediaPath, instance.startFrame, static_cast<uint32_t>(instance.repeatMode));
     
     // Mark this instance as active
     decoder.currentInstanceHandle = instance.id;
@@ -159,7 +165,7 @@ bool PlayVideoOnDecoder(Decoder& decoder, MediaInstance& instance)
     if (decoder.audioHeader && decoder.audioProcess) {
 		strncpy_s(decoder.audioHeader->audioPath, sizeof(decoder.audioHeader->audioPath),
             instance.mediaPath.c_str(), _TRUNCATE);
-        decoder.audioHeader->loopEnabled = instance.loop ? 1 : 0;
+        decoder.audioHeader->loopEnabled = static_cast<uint32_t>(instance.repeatMode);
         decoder.audioHeader->volume = std::clamp(instance.volume, 0.0f, 1.0f);
         if (!SendCommand(*decoder.audioHeader, CMD_PLAY)) {
             logger::warn("Timeout waiting for audio play command acknowledgment on decoder {}", decoder.id);

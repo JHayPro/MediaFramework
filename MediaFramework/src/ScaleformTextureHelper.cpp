@@ -47,6 +47,7 @@ bool ScaleformTextureHelper::Ensure(ID3D11Device* device, uint32_t w, uint32_t h
     width = w;
     height = h;
     textureReady = true;
+    bindPending = true;
 
     logger::info("ScaleformTextureHelper: Created {}x{} texture named '{}'", w, h, textureName);
     return true;
@@ -69,6 +70,7 @@ void ScaleformTextureHelper::Cleanup()
     }
     engineTexture.Reset();
     textureReady = false;
+    bindPending = false;
     width = 0;
     height = 0;
 }
@@ -151,6 +153,7 @@ bool ScaleformTextureHelper::CreateNiWrapper()
 bool ScaleformTextureHelper::BindAndNotify(Scaleform::GFx::Movie* movie)
 {
     if (!movie || holderPath.empty()) return false;
+    bindPending = false;
 
     Scaleform::GFx::Value holder;
     if (movie->GetVariable(&holder, holderPath.c_str())) {

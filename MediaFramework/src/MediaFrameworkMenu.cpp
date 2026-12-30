@@ -58,6 +58,9 @@ MediaFrameworkMenu::MediaFrameworkMenu()
 	depthPriority = RE::UI_DEPTH_PRIORITY::kBook;
 
     logger::info("MediaFrameworkMenu constructed (ShaderFX, depth=kScope)");
+
+    // Menus are constructed on the UI thread, where loading a movie is safe
+    CreateMovieAndShaderTarget();
 }
 
 MediaFrameworkMenu::~MediaFrameworkMenu()
@@ -100,48 +103,33 @@ void MediaFrameworkMenu::CreateMovieAndShaderTarget()
     logger::info("Created MediaFrameworkShaderFXTarget for movie");
 }
 
-bool MediaFrameworkMenu::EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device)
+void MediaFrameworkMenu::AdvanceMovie(float a_timeDelta, std::uint64_t a_time)
 {
-    auto& texture = instance.engineTexture;
-
-    if (texture.textureReady &&
-        texture.width == instance.mediaWidth &&
-        texture.height == instance.mediaHeight) {
-        return true;
-    }
-
-    if (!instance.mediaTexture) {
-        logger::error("Source texture not available for instance {}", instance.id);
-        return false;
-    }
-
-    if (!this->uiMovie) {
-        CreateMovieAndShaderTarget();
-        if (!this->uiMovie) {
-            logger::error("Failed to create movie for instance {}", instance.id);
-            return false;
+    if (this->uiMovie) {
+        std::scoped_lock lock(g_videoMutex);
+        for (auto& [id, instance] : g_mediaInstances) {
+            if (instance.engineTexture.bindPending && !instance.engineTexture.BindAndNotify(this->uiMovie.get())) {
+                logger::error("Failed to bind texture to scaleform for instance {}", id);
+            }
         }
     }
 
-    texture.textureName = "MediaFrameworkVideo";
-    texture.holderPath  = kMenuObjPath;
-
-    if (!texture.Ensure(device, instance.mediaWidth, instance.mediaHeight)) {
-        return false;
-    }
-
-    if (!texture.BindAndNotify(this->uiMovie.get())) {
-        logger::error("Failed to bind texture to scaleform for instance {}", instance.id);
-        return false;
-    }
-
-    return true;
+    // Outside the lock: advancing the movie can re-enter hooks that take it
+    RE::GameMenuBase::AdvanceMovie(a_timeDelta, a_time);
 }
 
 void MediaFrameworkMenu::UpdateEngineTexture(MediaInstance& instance, ID3D11Device* device, ID3D11DeviceContext* ctx)
 {
-    if (instance.renderStage == RenderPipelineStage::PreUI && EnsureEngineTexture(instance, device)) {
-        instance.engineTexture.Update(ctx, instance.mediaTexture.Get());
+    if (instance.renderStage != RenderPipelineStage::PreUI || !instance.mediaTexture) {
+        return;
+    }
+
+    auto& texture = instance.engineTexture;
+    texture.textureName = "MediaFrameworkVideo";
+    texture.holderPath  = kMenuObjPath;
+
+    if (texture.Ensure(device, instance.mediaWidth, instance.mediaHeight)) {
+        texture.Update(ctx, instance.mediaTexture.Get());
     }
 }
 

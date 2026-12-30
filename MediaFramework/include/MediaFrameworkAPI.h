@@ -103,7 +103,8 @@ extern "C"
         SetFade,
         SetRenderMode,
         RegisterCallback,
-        SetLoadScreenHold
+        SetLoadScreenHold,
+        SetRepeat // Applies to the next Play
     };
 
     /* ---- Command parameter structs ---- */
@@ -113,6 +114,13 @@ extern "C"
         None = 0,
         Loop,
         PingPong
+    };
+
+    struct RepeatParams
+    {
+        uint32_t size;
+        repeatSetting mode;
+        float maxSeconds; // Load screen media only: how long it may play before the next; 0 = no limit
     };
     struct audioPositionParams
     {
@@ -144,6 +152,8 @@ extern "C"
     {
         uint32_t size; // Set to sizeof(FadeParams)
         float fadeInSeconds;
+        // Fades at each video boundary when duration is known. Also controls the
+        // separate loading-screen close fade, which takes precedence during a hold.
         float fadeOutSeconds;
         float color[4]; // RGBA
     };
@@ -237,6 +247,7 @@ extern "C"
             CallbackParams callback;
             audioPositionParams audioPosition; // If needed, though not in original commands
             LoadScreenHoldParams loadScreenHold;
+            RepeatParams repeat;
             uint8_t reserved[128]; // For future param types, max size
         } params;
     };
@@ -314,6 +325,16 @@ extern "C"
 
     MF_API MF_Result MF_DestroyMediaInstance(
         MediaInstanceHandle instance);
+
+    // Call repeatedly while load screen media is shown, during loading and an UntilKey hold.
+    // Once a video ends or the media reaches its time limit, it is retired and the screen stays black
+    // until another instance is ready. With no next media (nextMediaPath null) it is instead drawn
+    // black and muted, so the continue prompt stays visible. At its time limit, media stays up if
+    // nextMediaPath is its own path.
+    MF_API MF_Result MF_TryAdvanceLoadingMedia(
+        MediaInstanceHandle instance,
+        const char* nextMediaPath,
+        bool* outRetired);
 
 	/**
 	* @brief Open the PreUI render menu (refcounted)

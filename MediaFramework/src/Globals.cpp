@@ -20,9 +20,9 @@ cbuffer VideoParams : register(b0)
     float4 fadeColor;     // RGBA (what you fade to/from)
 
     float fadeOutSeconds;
-    float currentTime;      // seconds since this video instance started playing
+    float currentTime;      // seconds into the current playback direction
     float duration;         // total video length in seconds (0 = unknown/infinite)
-    uint  _pad;
+    float fadeOutTime;      // position of the current decoded video frame, in seconds
 };
 
 struct VSIn  { float4 pos : POSITION; float2 uv : TEXCOORD; };
@@ -96,7 +96,7 @@ float4 PSMain(PSIn IN) : SV_Target
     // === Smooth fade out ===
     if (fadeOutSeconds > 0.0f && duration > 0.0f)
     {
-        float timeLeft = duration - currentTime;
+        float timeLeft = duration - fadeOutTime;
         float outProgress = saturate(timeLeft / fadeOutSeconds);
         fadeFactor *= smoothstep(0.0f, 1.0f, outProgress);
     }

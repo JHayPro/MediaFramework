@@ -29,15 +29,17 @@ public:
 
     RE::UI_MESSAGE_RESULTS ProcessMessage(RE::UIMessage& a_message) override;
 
+    // UI thread: notifies the SWF of textures the render thread created
+    void AdvanceMovie(float a_timeDelta, std::uint64_t a_time) override;
+
     static bool IsPreUIEnabled();
     static constexpr const char* MENU_NAME = "MediaFrameworkMenu";
     
-    // Public for Renderer.cpp access
-    // Copies the instance's media into its engine texture; does nothing unless it renders at PreUI
-    void UpdateEngineTexture(MediaInstance& instance, ID3D11Device* device, ID3D11DeviceContext* ctx);
+    // Render thread, caller holds g_videoMutex. Copies the instance's media into its engine texture;
+    // does nothing unless it renders at PreUI
+    static void UpdateEngineTexture(MediaInstance& instance, ID3D11Device* device, ID3D11DeviceContext* ctx);
     
 private:
-    bool EnsureEngineTexture(MediaInstance& instance, ID3D11Device* device);
     void CreateMovieAndShaderTarget();
     
     std::unique_ptr<MediaFrameworkShaderFXTarget> m_shaderTarget;

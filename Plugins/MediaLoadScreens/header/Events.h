@@ -22,6 +22,7 @@ struct LoadScreenMedia {
 
 	MediaDescriptor mediaDescriptor;
 	LoadScreenMediaArgs args;
+	bool played = false;  // In the current rotation
 
 	LoadScreenMedia() = default;
 

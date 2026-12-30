@@ -253,10 +253,15 @@ public:
         }
     }
 
-    void SeekToTime(double seconds) {
+    bool SeekToTime(double seconds) {
         int64_t timestamp = static_cast<int64_t>(seconds / av_q2d(audioStream->time_base));
-        av_seek_frame(formatCtx.get(), audioStreamIdx, timestamp, AVSEEK_FLAG_BACKWARD);
+        const int ret = av_seek_frame(formatCtx.get(), audioStreamIdx, timestamp, AVSEEK_FLAG_BACKWARD);
+        if (ret < 0) {
+            SetError("Failed to seek audio", ret);
+            return false;
+        }
         avcodec_flush_buffers(codecCtx.get());
+        return true;
     }
 
     uint32_t GetSampleRate() const { return sampleRate; }
@@ -542,7 +547,8 @@ class AudioPlaybackLoop {
     std::queue<size_t>& freeIndices;
     std::mutex& freeQueueMutex;
 
-    enum class Step { Continue, Finished, Stopped, Failed };
+    enum class Step { Continue, Finished, Stopped, Reversed, Failed };
+    const SharedVideoHeader* videoHeader;
 
     std::vector<float> decodedSamples;
     std::vector<float> accumulatedSamples;
@@ -611,7 +617,9 @@ class AudioPlaybackLoop {
                     Logger::Info("End of audio - submitted " + std::to_string(buffersSubmitted) + " buffers");
                     return Step::Finished;
                 }
-                decoder.SeekToTime(0.0);
+                if (!decoder.SeekToTime(0.0)) {
+                    return Step::Failed;
+                }
                 noProgressCount = 0;
                 Logger::Debug("Looping audio (buffers: " + std::to_string(buffersSubmitted) + ")");
             }
@@ -631,9 +639,10 @@ class AudioPlaybackLoop {
     }
 
 public:
-    AudioPlaybackLoop(SharedAudioControl* h, AudioDecoder& d, Audio3DEngine& ae, HeartbeatMonitor& hb, bool loopAudio)
+    AudioPlaybackLoop(SharedAudioControl* h, AudioDecoder& d, Audio3DEngine& ae, HeartbeatMonitor& hb,
+        bool loopAudio, const SharedVideoHeader* video = nullptr)
         : header(h), decoder(d), audioEngine(ae), heartbeat(hb), loop(loopAudio),
-          freeIndices(ae.FreeQueue()), freeQueueMutex(ae.FreeQueueMutex()) {
+          freeIndices(ae.FreeQueue()), freeQueueMutex(ae.FreeQueueMutex()), videoHeader(video) {
         audioEngine.StopAndDrain();
         samplesPerBuffer = (decoder.GetSampleRate() * AUDIO_BUFFER_SIZE_MS) / 1000;
 
@@ -659,7 +668,7 @@ public:
     }
 
     // Blocks until playback finishes, fails or is stopped
-    void Run() {
+    bool Run(bool* reversed = nullptr) {
         header->decoderState = STATE_PLAYING;
         header->isPlaying = 1;
         Logger::Info("Starting audio playback loop");
@@ -667,6 +676,7 @@ public:
         Step step = Step::Continue;
         bool started = false;
         auto lastPositionUpdate = std::chrono::steady_clock::now();
+        audioEngine.UpdatePositions();
 
         while (step == Step::Continue && !header->shouldExit) {
             heartbeat.MaybeUpdate();
@@ -676,6 +686,10 @@ public:
                 header->commandAck = 1;
                 Logger::Info("Stop command received");
                 step = Step::Stopped;
+                break;
+            }
+            if (videoHeader && videoHeader->reversePlayback) {
+                step = Step::Reversed;
                 break;
             }
 
@@ -697,10 +711,20 @@ public:
         }
 
         // Play out what is queued, unless stopped or failed before anything was audible
-        if (started || step == Step::Finished) {
+        if (step == Step::Finished && (started || audioEngine.GetQueuedBufferCount() > 0)) {
             audioEngine.Start();
             while (audioEngine.GetQueuedBufferCount() > 0 && !header->shouldExit) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                if (header->command == CMD_STOP) {
+                    header->command = CMD_NONE;
+                    header->commandAck = 1;
+                    step = Step::Stopped;
+                    break;
+                }
+                if (videoHeader && videoHeader->reversePlayback) {
+                    step = Step::Reversed;
+                    break;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 heartbeat.MaybeUpdate();
             }
         }
@@ -711,6 +735,10 @@ public:
             header->decoderState = STATE_IDLE;
         }
         Logger::Info("Audio playback stopped");
+        if (reversed) {
+            *reversed = step == Step::Reversed;
+        }
+        return step == Step::Stopped || step == Step::Failed || header->shouldExit;
     }
 };
 
@@ -719,13 +747,14 @@ public:
 // ============================================================================
 class WarmAudioDecoderManager {
     SharedAudioControl* header;
+    const SharedVideoHeader* videoHeader;
     AudioDecoder decoder;
     Audio3DEngine audioEngine;
     HeartbeatMonitor heartbeat;
 
 public:
-    WarmAudioDecoderManager(SharedAudioControl* h)
-        : header(h), heartbeat(h->lastHeartbeat) {}
+    WarmAudioDecoderManager(SharedAudioControl* h, const SharedVideoHeader* video)
+        : header(h), videoHeader(video), heartbeat(h->lastHeartbeat) {}
 
     void Run() {
         RunCommandLoop(*header, heartbeat,
@@ -737,10 +766,10 @@ public:
 private:
     void HandlePlayCommand() {
         std::string videoPath = header->audioPath;
-        bool loop = (header->loopEnabled != 0);
+        const uint32_t repeatMode = header->loopEnabled;
 
         Logger::Info(std::format("Play command: path='{}', loop={}",
-            videoPath, loop));
+            videoPath, repeatMode));
 
         // Acknowledge command immediately
         header->command = CMD_NONE;
@@ -770,14 +799,50 @@ private:
             }
         } else {
             Logger::Info("Reusing existing audio decoder for same video");
-            decoder.SeekToTime(0.0);
+            if (!decoder.SeekToTime(0.0)) {
+                return;
+            }
         }
 
         // Reset state
         header->isPlaying = 0;
 
-        // Blocks until playback ends
-        AudioPlaybackLoop(header, decoder, audioEngine, heartbeat, loop).Run();
+        if (repeatMode != 2) {
+            AudioPlaybackLoop(header, decoder, audioEngine, heartbeat, repeatMode == 1).Run();
+        } else if (!videoHeader) {
+            ReportError(*header, "Ping-pong audio requires the video shared memory");
+        } else {
+            while (!header->shouldExit) {
+                bool reversed = false;
+                if (AudioPlaybackLoop(header, decoder, audioEngine, heartbeat, false, videoHeader).Run(&reversed)) {
+                    break;
+                }
+                bool sawReverse = reversed || videoHeader->reversePlayback != 0;
+                bool stopped = false;
+                while (!header->shouldExit) {
+                    heartbeat.MaybeUpdate();
+                    if (header->command == CMD_STOP) {
+                        header->command = CMD_NONE;
+                        header->commandAck = 1;
+                        stopped = true;
+                        break;
+                    }
+                    if (videoHeader->reversePlayback) {
+                        sawReverse = true;
+                    } else if (sawReverse) {
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (header->shouldExit || stopped) {
+                    break;
+                }
+                if (!decoder.SeekToTime(0.0)) {
+                    ReportError(*header, "Failed to restart audio after reverse playback");
+                    break;
+                }
+            }
+        }
 
         Logger::Info("Audio playback completed, returning to idle");
     }
@@ -797,8 +862,9 @@ private:
         Logger::Info(std::format("Seek command: time={}s", seekTime));
 
         if (decoder.IsInitialized()) {
-            decoder.SeekToTime(static_cast<double>(seekTime));
-            Logger::Info("Seek successful");
+            if (decoder.SeekToTime(static_cast<double>(seekTime))) {
+                Logger::Info("Seek successful");
+            }
         } else {
             Logger::Error("Cannot seek - no audio loaded");
         }
@@ -815,11 +881,21 @@ int main(int argc, char* argv[]) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
 
+    std::unique_ptr<SharedMemoryMap<SharedVideoHeader>> videoMapping;
+    if (argc >= 2) {
+        const std::string audioName = argv[1];
+        const std::string prefix = "Local\\MediaFrameworkAudio_Decoder_";
+        if (audioName.starts_with(prefix)) {
+            videoMapping = std::make_unique<SharedMemoryMap<SharedVideoHeader>>(
+                "Local\\MediaFramework_Decoder_" + audioName.substr(prefix.size()));
+        }
+    }
+
     const int result = RunDecoderProcess<SharedAudioControl>(argc, argv, "MediaFramework_AudioDecoder.log",
-        [](SharedAudioControl& header, void*) {
+        [&videoMapping](SharedAudioControl& header, void*) {
             header.isPlaying = 0;
 
-            WarmAudioDecoderManager manager(&header);
+            WarmAudioDecoderManager manager(&header, videoMapping && videoMapping->IsValid() ? videoMapping->GetHeader() : nullptr);
             manager.Run();
         });
 

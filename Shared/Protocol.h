@@ -72,7 +72,7 @@ struct SharedAudioControl
 	volatile uint32_t command{ CMD_NONE };
 	volatile uint32_t commandAck{ 0 };   // Command acknowledged (set by decoder)
 	char audioPath[512]{ 0 };            // Path for play command
-	volatile uint32_t loopEnabled{ 1 };  // Loop flag
+	volatile uint32_t loopEnabled{ 1 };  // 0 = once, 1 = loop, 2 = ping-pong
 	volatile float seekTime{ 0.0f };     // Seek time in seconds
 
 	uint32_t reserved[4]{ 0 };
@@ -113,8 +113,11 @@ struct SharedVideoHeader
 	volatile uint32_t commandAck{ 0 };   // Command acknowledged (set by decoder)
 	char videoPath[512]{ 0 };            // Path for play command
 	volatile int64_t seekFrame{ -1 };    // Start/seek frame
-	volatile uint32_t loopEnabled{ 1 };  // Loop flag
+	volatile uint32_t loopEnabled{ 1 };  // 0 = once, 1 = loop, 2 = ping-pong
 	volatile float targetFPS{ 0.0f };    // Target FPS (0 = native)
 
-	uint32_t reserved[2]{ 0 };
+	volatile float videoDuration{ 0.0f }; // Video stream duration in seconds; 0 if unknown
+	volatile float videoPosition{ 0.0f }; // Published frame's position relative to the stream start
+	volatile uint32_t reversePlayback{ 0 };
+	volatile uint32_t stopAtBoundary{ 0 };
 };

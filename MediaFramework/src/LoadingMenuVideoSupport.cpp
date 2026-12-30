@@ -53,11 +53,8 @@ namespace LoadingMenuVideo
             return false;
         }
 
+        // We're on the render thread, so AdvanceMovie binds it to the SWF (texture.bindPending)
         s.currentInstanceHandle = instance.id;
-
-        if (s.loadingMenuPtr && s.loadingMenuPtr->uiMovie) {
-            s.texture.BindAndNotify(s.loadingMenuPtr->uiMovie.get());
-        }
 
         return true;
     }
@@ -156,7 +153,6 @@ namespace LoadingMenuVideo
 
         if (instance && instance->id != s_lastInstanceHandle)
         {
-            CleanupEngineTexture();           // Clean up previous video
             // A new movie can reuse the previous movie's address, so the pointer alone can't detect it
             g_loadingMenuState.layoutMovie = nullptr;
             s_lastInstanceHandle = instance->id;
@@ -165,8 +161,6 @@ namespace LoadingMenuVideo
 
         if (instance && instance->isActive.load())
         {
-            g_loadingMenuState.loadingMenuPtr = menu;
-
             // Cache here (menu is alive on the UI thread) so the append hook never touches the movie
             if (menu && menu->uiMovie)
             {
@@ -195,6 +189,11 @@ namespace LoadingMenuVideo
                     if (ApplyVideoLayout(menu->uiMovie.get(), s)) {
                         s.layoutMovie = menu->uiMovie.get();
                     }
+                }
+
+                if (s.texture.bindPending)
+                {
+                    s.texture.BindAndNotify(menu->uiMovie.get());
                 }
             }
         }

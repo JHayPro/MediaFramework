@@ -1,5 +1,6 @@
 // VideoQuad.cpp (MediaFramework)
 #include "VideoQuad.h"
+#include "LoadScreenHold.h"
 
 namespace
 {
@@ -14,7 +15,7 @@ namespace
         float    fadeOutSeconds;
         float    currentTime;
         float    duration;
-        uint32_t pad;
+        float    fadeOutTime;
     };
 
     void UpdateVideoParams(ID3D11DeviceContext* ctx, const MediaInstance& instance, float targetAspect)
@@ -29,7 +30,40 @@ namespace
         memcpy(params.fadeColor, instance.fadeParams.color, sizeof(params.fadeColor));
         params.fadeOutSeconds = instance.fadeParams.fadeOutSeconds;
         params.currentTime = static_cast<float>(GetTickCountMilliseconds() - instance.startTime) / 1000.0f;
-        params.duration = static_cast<float>(instance.duration);
+        if (instance.mediaComposition.visualType == VisualType::Video) {
+            const Decoder* decoder = GetDecoder(instance.decoderHandle);
+            if (decoder && decoder->currentInstanceHandle == instance.id && decoder->videoHeader &&
+                decoder->videoHeader->frameIndex > 0) {
+                params.duration = decoder->videoHeader->videoDuration;
+                const float position = decoder->videoHeader->videoPosition;
+                params.fadeOutTime = decoder->videoHeader->reversePlayback
+                    ? params.duration - position : position;
+                if (params.duration > 0.0f) {
+                    params.currentTime = params.fadeOutTime;
+                }
+            }
+        }
+
+        // The time limit is a boundary too, for the fade-out
+        if (instance.maxSeconds > 0.0f && instance.endsAtTimeLimit) {
+            const float remaining = TimeLimitRemaining(instance);
+            if (params.duration <= 0.0f || remaining < params.duration - params.fadeOutTime) {
+                params.duration = instance.maxSeconds;
+                params.fadeOutTime = instance.maxSeconds - remaining;
+            }
+        }
+
+        // The hold's own fade covers the whole screen instead
+        if (LoadScreenHold::IsHoldingUntilMediaEnds(instance.id)) {
+            params.duration = 0.0f;
+        }
+
+        if (instance.blackedOut) {
+            // A finished fade-out to black
+            constexpr float black[4]{ 0.0f, 0.0f, 0.0f, 1.0f };
+            memcpy(params.fadeColor, black, sizeof(params.fadeColor));
+            params.fadeOutSeconds = params.duration = params.fadeOutTime = 1.0f;
+        }
 
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(g_resources.videoCB.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {

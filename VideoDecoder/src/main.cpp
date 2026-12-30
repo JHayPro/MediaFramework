@@ -1,5 +1,10 @@
 #include "DecoderCommon.h"
 
+#include <algorithm>
+#include <cmath>
+#include <deque>
+#include <vector>
+
 // ============================================================================
 // CONSTANTS & CONFIGURATION
 // ============================================================================
@@ -26,8 +31,14 @@ class VideoDecoder {
     uint32_t height{ 0 };
     uint32_t dataSize{ 0 };
     double nativeFps{ 0.0 };
+    double videoStartTime{ 0.0 };
+    float videoDuration{ 0.0f };
     bool hasAudio{ false };
+    bool draining{ false };
     int64_t currentAbsoluteFrame{ 0 };
+    double framePTS{ 0.0 };
+    float framePosition{ 0.0f };
+    bool frameHasTimestamp{ false };
     std::string currentVideoPath;
 
     SharedVideoHeader* header{ nullptr };
@@ -55,6 +66,8 @@ public:
         width = 0;
         height = 0;
         dataSize = 0;
+        videoStartTime = 0.0;
+        videoDuration = 0.0f;
         currentVideoPath.clear();
     }
 
@@ -126,6 +139,27 @@ public:
         height = codecCtx->height;
         dataSize = width * height * BYTES_PER_PIXEL;
         nativeFps = av_q2d(videoStream->r_frame_rate);
+        const double timeBase = av_q2d(videoStream->time_base);
+        if (!std::isfinite(timeBase) || timeBase <= 0.0) {
+            SetError("Video stream has an invalid time base");
+            return false;
+        }
+        if (videoStream->start_time != AV_NOPTS_VALUE) {
+            videoStartTime = videoStream->start_time * timeBase;
+        } else if (formatCtx->start_time != AV_NOPTS_VALUE) {
+            videoStartTime = static_cast<double>(formatCtx->start_time) / AV_TIME_BASE;
+        }
+        if (videoStream->duration != AV_NOPTS_VALUE && videoStream->duration > 0) {
+            videoDuration = static_cast<float>(videoStream->duration * timeBase);
+        } else if (formatCtx->duration != AV_NOPTS_VALUE && formatCtx->duration > 0) {
+            videoDuration = static_cast<float>(static_cast<double>(formatCtx->duration) / AV_TIME_BASE);
+        } else {
+            Logger::Info("Video duration unavailable; end-of-video fade is disabled");
+        }
+        if (!std::isfinite(videoDuration) || videoDuration < 0.0f) {
+            videoDuration = 0.0f;
+            Logger::Info("Video duration invalid; end-of-video fade is disabled");
+        }
 
         // Setup scaler
         SwsContext* rawSwsCtx = sws_getContext(
@@ -187,14 +221,12 @@ public:
 
     bool SeekToFrame(int64_t frameNumber) {
         if (frameNumber <= 0) {
-            currentAbsoluteFrame = 0;
-            av_seek_frame(formatCtx.get(), videoStreamIdx, 0, AVSEEK_FLAG_BACKWARD);
-            avcodec_flush_buffers(codecCtx.get());
-            return true;
+            return ResetToStart();
         }
 
         int64_t timestamp = av_rescale_q(frameNumber,
             av_inv_q(videoStream->r_frame_rate), videoStream->time_base);
+        timestamp += static_cast<int64_t>(videoStartTime / av_q2d(videoStream->time_base));
 
         int ret = av_seek_frame(formatCtx.get(), videoStreamIdx, timestamp, AVSEEK_FLAG_BACKWARD);
         if (ret < 0) {
@@ -203,19 +235,34 @@ public:
         }
 
         avcodec_flush_buffers(codecCtx.get());
+        draining = false;
         currentAbsoluteFrame = frameNumber;
 
         Logger::Debug("Seeked to absolute frame: " + std::to_string(frameNumber));
         return true;
     }
 
-    void ResetToStart() {
-        av_seek_frame(formatCtx.get(), videoStreamIdx, 0, AVSEEK_FLAG_BACKWARD);
-        avcodec_flush_buffers(codecCtx.get());
+    bool ResetToStart() {
+        if (!SeekToTime(0.0)) {
+            return false;
+        }
         currentAbsoluteFrame = 0;
+        return true;
     }
 
     enum class DecodeResult { Success, NeedMoreData, EndOfFile, Error };
+
+    bool SeekToTime(double seconds) {
+        const auto timestamp = static_cast<int64_t>((videoStartTime + seconds) / av_q2d(videoStream->time_base));
+        const int ret = av_seek_frame(formatCtx.get(), videoStreamIdx, timestamp, AVSEEK_FLAG_BACKWARD);
+        if (ret < 0) {
+            SetError("Failed to seek during reverse playback", ret);
+            return false;
+        }
+        avcodec_flush_buffers(codecCtx.get());
+        draining = false;
+        return true;
+    }
 
     DecodeResult DecodeNextFrame(uint8_t* outputBuffer) {
         int ret = avcodec_receive_frame(codecCtx.get(), rawFrame.get());
@@ -226,18 +273,23 @@ public:
 
             memcpy(outputBuffer, bgraFrame->data[0], dataSize);
 
-            if (rawFrame->pts != AV_NOPTS_VALUE) {
-                double pts = rawFrame->pts * av_q2d(videoStream->time_base);
-                header->videoPTS = pts;
+            frameHasTimestamp = rawFrame->best_effort_timestamp != AV_NOPTS_VALUE;
+            if (frameHasTimestamp) {
+                framePTS = rawFrame->best_effort_timestamp * av_q2d(videoStream->time_base);
+                framePosition = static_cast<float>((std::max)(0.0, framePTS - videoStartTime));
+            } else if (nativeFps > 0.0) {
+                framePosition = static_cast<float>(currentAbsoluteFrame / nativeFps);
             }
 
             currentAbsoluteFrame++;
-            header->absoluteFrame = currentAbsoluteFrame;
 
             av_frame_unref(rawFrame.get());
             return DecodeResult::Success;
         }
 
+        if (ret == AVERROR_EOF) {
+            return DecodeResult::EndOfFile;
+        }
         if (ret != AVERROR(EAGAIN)) {
             SetError("avcodec_receive_frame failed", ret);
             return DecodeResult::Error;
@@ -248,7 +300,16 @@ public:
             ret = av_read_frame(formatCtx.get(), packet.get());
 
             if (ret == AVERROR_EOF) {
-                return DecodeResult::EndOfFile;
+                if (draining) {
+                    return DecodeResult::EndOfFile;
+                }
+                draining = true;
+                ret = avcodec_send_packet(codecCtx.get(), nullptr);
+                if (ret < 0 && ret != AVERROR_EOF) {
+                    SetError("Failed to drain video decoder", ret);
+                    return DecodeResult::Error;
+                }
+                return DecodeResult::NeedMoreData;
             }
 
             if (ret < 0) {
@@ -276,6 +337,20 @@ public:
     uint32_t GetHeight() const { return height; }
     uint32_t GetDataSize() const { return dataSize; }
     double GetNativeFps() const { return nativeFps; }
+    float GetVideoDuration() const { return videoDuration; }
+    float GetFramePosition() const { return framePosition; }
+    bool FrameHasTimestamp() const { return frameHasTimestamp; }
+    void PublishFrameMetadata() {
+        header->videoPTS = framePTS;
+        header->videoPosition = framePosition;
+        header->absoluteFrame = currentAbsoluteFrame;
+    }
+    void SetFrameMetadata(float position, double pts, int64_t frame) {
+        framePosition = position;
+        framePTS = pts;
+        currentAbsoluteFrame = frame;
+    }
+    double GetFramePTS() const { return framePTS; }
     bool HasAudio() const { return hasAudio; }
 
 private:
@@ -288,6 +363,13 @@ private:
 // PLAYBACK LOOP
 // ============================================================================
 class PlaybackLoop {
+    struct ReverseFrame {
+        std::vector<uint8_t> pixels;
+        float position;
+        double pts;
+        int64_t frame;
+    };
+
     SharedVideoHeader* header;
     VideoDecoder& decoder;
     HeartbeatMonitor& heartbeat;
@@ -295,12 +377,14 @@ class PlaybackLoop {
     double effectiveFps;
     std::chrono::nanoseconds frameDuration;
     std::chrono::steady_clock::time_point nextFrameTime;
-    bool loop;
+    uint32_t repeatMode;
     bool shouldStop{ false };
+    std::vector<uint8_t> reverseScratch;
+    std::deque<ReverseFrame> reverseFrames;
 
 public:
-    PlaybackLoop(SharedVideoHeader* h, VideoDecoder& d, HeartbeatMonitor& hb, double targetFps, bool loopVideo)
-        : header(h), decoder(d), heartbeat(hb), loop(loopVideo)
+    PlaybackLoop(SharedVideoHeader* h, VideoDecoder& d, HeartbeatMonitor& hb, double targetFps, uint32_t repeat)
+        : header(h), decoder(d), heartbeat(hb), repeatMode(repeat)
     {
         effectiveFps = (targetFps > 0.0) ? targetFps : decoder.GetNativeFps();
         frameDuration = std::chrono::nanoseconds(static_cast<int64_t>(NANOSECONDS_PER_SECOND / effectiveFps));
@@ -308,7 +392,7 @@ public:
 
         header->videoFPS = effectiveFps;
 
-        Logger::Info(std::format("Playback configured: {} FPS, Loop: {}", effectiveFps, loop ? "YES" : "NO"));
+        Logger::Info(std::format("Playback configured: {} FPS, repeat mode {}", effectiveFps, repeatMode));
     }
 
     void Stop() { shouldStop = true; }
@@ -320,7 +404,6 @@ public:
         uint32_t framesDecoded = 0;
         auto startTime = std::chrono::steady_clock::now();
         shouldStop = false;
-
         while (!header->shouldExit && !shouldStop) {
             heartbeat.MaybeUpdate();
 
@@ -334,7 +417,9 @@ public:
 
             uint8_t* currentBuffer = (header->writeIndex == 0) ? buffer0 : buffer1;
 
-            auto result = decoder.DecodeNextFrame(currentBuffer);
+            auto result = header->reversePlayback
+                ? DecodePreviousFrame(currentBuffer)
+                : decoder.DecodeNextFrame(currentBuffer);
 
             switch (result) {
             case VideoDecoder::DecodeResult::Success:
@@ -348,16 +433,20 @@ public:
                 continue;
 
             case VideoDecoder::DecodeResult::EndOfFile:
-                if (loop) {
-                    decoder.ResetToStart();
-                    nextFrameTime = std::chrono::steady_clock::now();
-                    Logger::Debug(std::format("Looping video (frame {})", framesDecoded));
-                }
-                else {
+                if (repeatMode == 0 || header->stopAtBoundary) {
                     Logger::Info(std::format("End of video - decoded {} frames", framesDecoded));
                     header->decoderState = STATE_IDLE;
                     return true;  // Natural end
                 }
+                if (repeatMode == 2 && !header->reversePlayback) {
+                    header->reversePlayback = 1;
+                } else {
+                    header->reversePlayback = 0;
+                    if (!decoder.ResetToStart()) {
+                        return false;
+                    }
+                }
+                nextFrameTime = std::chrono::steady_clock::now();
                 break;
 
             case VideoDecoder::DecodeResult::Error:
@@ -375,7 +464,69 @@ public:
     }
 
 private:
+    VideoDecoder::DecodeResult DecodePreviousFrame(uint8_t* outputBuffer) {
+        const float current = header->videoPosition;
+        if (current <= 0.0f) {
+            return VideoDecoder::DecodeResult::EndOfFile;
+        }
+        const size_t frameSize = decoder.GetDataSize();
+        if (frameSize == 0) {
+            ReportError(*header, "Reverse playback has an empty video frame");
+            return VideoDecoder::DecodeResult::Error;
+        }
+        const size_t cacheLimit = (std::max)(size_t{ 1 },
+            (std::min)(size_t{ 256 }, size_t{ 128 } * 1024 * 1024 / frameSize));
+        reverseScratch.resize(frameSize);
+        double lookback = (std::max)(2.0, static_cast<double>(cacheLimit)) / effectiveFps;
+        while (reverseFrames.empty() && !header->shouldExit && header->command != CMD_STOP) {
+            // A keyframe's decode timestamp can precede its presentation timestamp.
+            const double seekTime = (std::max)(0.0, static_cast<double>(current) - lookback);
+            if (!decoder.SeekToTime(seekTime)) {
+                return VideoDecoder::DecodeResult::Error;
+            }
+            while (!header->shouldExit && header->command != CMD_STOP) {
+                heartbeat.MaybeUpdate();
+                const auto result = decoder.DecodeNextFrame(reverseScratch.data());
+                if (result == VideoDecoder::DecodeResult::NeedMoreData) {
+                    continue;
+                }
+                if (result == VideoDecoder::DecodeResult::Error) {
+                    return result;
+                }
+                if (result == VideoDecoder::DecodeResult::EndOfFile) {
+                    break;
+                }
+                if (!decoder.FrameHasTimestamp()) {
+                    ReportError(*header, "Reverse playback requires video frame timestamps");
+                    return VideoDecoder::DecodeResult::Error;
+                }
+                if (decoder.GetFramePosition() >= current - 0.00001f) {
+                    break;
+                }
+                if (reverseFrames.size() == cacheLimit) {
+                    reverseFrames.pop_front();
+                }
+                // The decoder's running count is meaningless after a seek, so derive the number from the position
+                reverseFrames.push_back({ reverseScratch, decoder.GetFramePosition(), decoder.GetFramePTS(),
+                    static_cast<int64_t>(std::llround(decoder.GetFramePosition() * decoder.GetNativeFps())) + 1 });
+            }
+            if (!reverseFrames.empty() || seekTime == 0.0) {
+                break;
+            }
+            lookback *= 2.0;
+        }
+        if (reverseFrames.empty()) {
+            return VideoDecoder::DecodeResult::EndOfFile;
+        }
+        const ReverseFrame& frame = reverseFrames.back();
+        memcpy(outputBuffer, frame.pixels.data(), frameSize);
+        decoder.SetFrameMetadata(frame.position, frame.pts, frame.frame);
+        reverseFrames.pop_back();
+        return VideoDecoder::DecodeResult::Success;
+    }
+
     void PublishFrame() {
+        decoder.PublishFrameMetadata();
         header->readIndex = header->writeIndex;
         header->writeIndex = 1 - header->writeIndex;
         header->frameIndex++;
@@ -432,18 +583,19 @@ private:
     void HandlePlayCommand() {
         std::string videoPath = header->videoPath;
         int64_t seekFrame = header->seekFrame;
-        bool loop = (header->loopEnabled != 0);
+        uint32_t repeatMode = header->loopEnabled;
         float targetFps = header->targetFPS;
 
         Logger::Info(std::format("Play command: path='{}', seekFrame={}, loop={}, fps={}",
-            videoPath, seekFrame, loop, targetFps));
+            videoPath, seekFrame, repeatMode, targetFps));
 
         // Acknowledge command immediately
         header->command = CMD_NONE;
         header->commandAck = 1;
 
         // Check if we need to reinitialize with a different video
-        if (!decoder.IsInitialized() || decoder.GetCurrentVideoPath() != videoPath) {
+        const bool initializing = !decoder.IsInitialized() || decoder.GetCurrentVideoPath() != videoPath;
+        if (initializing) {
             Logger::Info("Initializing new video");
             
             // Clean up old decoder if exists
@@ -465,23 +617,37 @@ private:
         }
 
         // Seek if requested
-        if (seekFrame >= 0) {
+        if (seekFrame > 0) {
             if (!decoder.SeekToFrame(seekFrame)) {
                 Logger::Error("Failed to seek to frame, starting from beginning");
+                if (!decoder.ResetToStart()) {
+                    return;
+                }
             }
         }
-        else {
-            decoder.ResetToStart();
+        else if (!initializing) {
+            if (!decoder.ResetToStart()) {
+                Logger::Error("Failed to seek to start");
+                return;
+            }
         }
 
         // Reset frame counters
         header->frameIndex = 0;
         header->isReady = 0;
+        header->videoPosition = 0.0f;
+        header->videoDuration = decoder.GetVideoDuration();
+
+        const double playbackFps = targetFps > 0.0f ? targetFps : decoder.GetNativeFps();
+        if (!std::isfinite(playbackFps) || playbackFps <= 0.0) {
+            ReportError(*header, "Video has an invalid playback frame rate");
+            return;
+        }
 
         // Create playback loop and run
         currentPlayback = std::make_unique<PlaybackLoop>(
             header, decoder, heartbeat, 
-            static_cast<double>(targetFps), loop
+            static_cast<double>(targetFps), repeatMode
         );
 
         currentPlayback->Run(buffer0, buffer1);

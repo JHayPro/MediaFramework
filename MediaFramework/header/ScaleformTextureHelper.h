@@ -12,6 +12,7 @@ struct ScaleformTextureHelper
     uint32_t width = 0;
     uint32_t height = 0;
     bool textureReady = false;
+    bool bindPending = false;                // Texture (re)created; the UI thread still has to notify the SWF
 
     // Caller-configurable (this is the ONLY new thing)
     std::string textureName;   // what img:// will use
@@ -21,7 +22,7 @@ struct ScaleformTextureHelper
     void Update(ID3D11DeviceContext* ctx, ID3D11Texture2D* sourceTexture);
     void Cleanup();
 
-	bool BindAndNotify(Scaleform::GFx::Movie* movie);  // only if holderPath is set
+	bool BindAndNotify(Scaleform::GFx::Movie* movie);  // UI thread only, and only if holderPath is set
 
 private:
     bool CreateBSGraphicsTexture(ID3D11Device* device, uint32_t w, uint32_t h);

@@ -120,17 +120,7 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
             CreateRenderStates(device.Get());
         }
 
-        // Get menu instance for PreUI texture management
-        MediaFrameworkMenu* menu = nullptr;
-        if (MediaFrameworkMenu::IsPreUIEnabled()) {
-            auto ui = RE::UI::GetSingleton();
-            if (ui) {
-                auto menuPtr = ui->GetMenu(MediaFrameworkMenu::MENU_NAME);
-                if (menuPtr) {
-                    menu = static_cast<MediaFrameworkMenu*>(menuPtr.get());
-                }
-            }
-        }
+        const bool preUI = MediaFrameworkMenu::IsPreUIEnabled();
 
         // Update ALL decoder textures
 		for (auto& [id, instance] : g_mediaInstances) {
@@ -146,12 +136,13 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
 					continue;
 				}
 
-				if (menu) {
-					menu->UpdateEngineTexture(instance, device.Get(), ctx.Get());
+				if (preUI) {
+					MediaFrameworkMenu::UpdateEngineTexture(instance, device.Get(), ctx.Get());
 				}
 			} else if (instance.mediaComposition.visualType == VisualType::Video) {
 				Decoder* decoder = GetDecoder(instance.decoderHandle);
-				if (!decoder || !decoder->isPlaying.load() || !decoder->isInitialized.load()) {
+				if (!decoder || !decoder->isPlaying.load() || !decoder->isInitialized.load() ||
+					decoder->currentInstanceHandle != instance.id) {
 					continue;
 				}
 				if (!decoder->videoHeader) {
@@ -162,9 +153,8 @@ HRESULT __stdcall HookedPresent(IDXGISwapChain* swapChain, UINT syncInterval, UI
 				if (EnsureTexture(device.Get(), *decoder, instance)) {
 					UpdateTextureFromShared(ctx.Get(), *decoder, instance);
 
-					MediaInstance* current = GetMediaInstance(decoder->currentInstanceHandle);
-					if (menu && current) {
-						menu->UpdateEngineTexture(*current, device.Get(), ctx.Get());
+					if (preUI) {
+						MediaFrameworkMenu::UpdateEngineTexture(instance, device.Get(), ctx.Get());
 					}
 				}
 			}

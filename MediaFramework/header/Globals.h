@@ -96,8 +96,14 @@ struct MediaInstance
     // Playback parameters
 	ScaleMode scaleMode{ ScaleMode::Stretch };
     int64_t startFrame{ -1 };
-    bool loop{ true };
+    repeatSetting repeatMode{ repeatSetting::Loop };
+    bool repeatConfigured{ false };
     float volume{ 1.0f };
+
+    // Load screen advancing (see MF_TryAdvanceLoadingMedia)
+    float maxSeconds{ 0.0f };      // 0 = no limit
+    bool endsAtTimeLimit{ false }; // Something else follows the limit, so fade out toward it
+    bool blackedOut{ false };      // Ended with nothing to follow
 
     // Rendering: MODE determines HOW, STAGE determines WHEN, Menu determines WHERE
     RenderMode renderMode{ RenderMode::Fullscreen };
@@ -197,6 +203,16 @@ static Decoder* GetDecoder(DecoderHandle handle)
 		return it->second.get();
 
 	return nullptr;
+}
+
+// Seconds left before the instance's time limit; FLT_MAX without one
+static float TimeLimitRemaining(const MediaInstance& instance)
+{
+	if (instance.maxSeconds <= 0.0f) {
+		return FLT_MAX;
+	}
+	const float elapsed = static_cast<float>(GetTickCountMilliseconds() - instance.startTime) / 1000.0f;
+	return (std::max)(0.0f, instance.maxSeconds - elapsed);
 }
 
 // Helper to get media instance from handle

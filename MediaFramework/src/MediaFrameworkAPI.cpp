@@ -6,6 +6,7 @@
 #include "MediaFrameworkIni.h"
 #include "MediaFileResolver.h"
 #include "MediaFrameworkMenu.h"
+#include "LoadScreenHold.h"
 #include "Version.h"
 
 extern std::mutex g_videoMutex;
@@ -195,6 +196,11 @@ static MF_Result MediaCommand_Internal(
         switch (cmd.type) {
             case MediaCommandType::Play: {
                 // Play this instance on its decoder
+				// Media advanced to during a key hold must not cover the continue prompt
+				if (LoadScreenHold::IsShowingPrompt() && instance->renderStage == RenderPipelineStage::Post &&
+					instance->renderMode == RenderMode::Fullscreen) {
+					instance->renderStage = RenderPipelineStage::MenuHook;
+				}
 				if (instance->mediaComposition.visualType == VisualType::Image) {
 					instance->vbDirty = true;
 					instance->isActive.store(true);
@@ -286,9 +292,8 @@ static MF_Result MediaCommand_Internal(
                 }
                 instance->hold = hold;
                 instance->hold.prompt[sizeof(instance->hold.prompt) - 1] = '\0';
-                // A looping video never ends; Play reads this, so the command has to precede it
-                if (hold.mode == LoadScreenHoldMode::UntilMediaEnds) {
-                    instance->loop = false;
+                if (hold.mode == LoadScreenHoldMode::UntilMediaEnds && !instance->repeatConfigured) {
+                    instance->repeatMode = repeatSetting::None;
                 }
                 // The prompt lives in the loading menu SWF, which a fullscreen Post video would cover
                 if (hold.mode == LoadScreenHoldMode::UntilKey && instance->hold.prompt[0] != '\0' &&
@@ -296,6 +301,19 @@ static MF_Result MediaCommand_Internal(
                     instance->renderStage = RenderPipelineStage::MenuHook;
                     logger::info("Instance {} renders through MenuHook instead of Post so the continue prompt is visible", instanceHandle);
                 }
+                break;
+            }
+            case MediaCommandType::SetRepeat: {
+                const RepeatParams& repeat = cmd.params.repeat;
+                if (repeat.size != sizeof(RepeatParams) ||
+                    (repeat.mode != repeatSetting::None && repeat.mode != repeatSetting::Loop &&
+                        repeat.mode != repeatSetting::PingPong) ||
+                    !(repeat.maxSeconds >= 0.0f)) {
+                    return MF_Result::InvalidArgument;
+                }
+                instance->maxSeconds = repeat.maxSeconds;
+                instance->repeatMode = repeat.mode;
+                instance->repeatConfigured = true;
                 break;
             }
             default:
@@ -310,6 +328,61 @@ extern "C" MF_Result MF_DestroyMediaInstance(MediaInstanceHandle instanceHandle)
 {
     std::scoped_lock lock(g_videoMutex);
     return DestroyMediaInstance_Internal(instanceHandle);
+}
+
+extern "C" MF_Result MF_TryAdvanceLoadingMedia(MediaInstanceHandle instanceHandle, const char* nextMediaPath, bool* outRetired)
+{
+    if (!outRetired) {
+        return MF_Result::InvalidArgument;
+    }
+    *outRetired = false;
+    std::scoped_lock lock(g_videoMutex);
+    MediaInstance* instance = GetMediaInstance(instanceHandle);
+    if (!instance) {
+        return MF_Result::InvalidHandle;
+    }
+    if (!LoadScreenHold::CanAdvanceMedia()) {
+        return MF_Result::Ok;
+    }
+
+    Decoder* decoder = GetDecoder(instance->decoderHandle);
+    bool videoEnded = false;
+    if (instance->mediaComposition.visualType == VisualType::Video) {
+        if (!decoder || decoder->currentInstanceHandle != instanceHandle || !decoder->videoHeader) {
+            logger::error("Cannot advance loading media {}: decoder unavailable", instanceHandle);
+            return MF_Result::InternalError;
+        }
+        const SharedVideoHeader& header = *decoder->videoHeader;
+        if (header.decoderState == STATE_ERROR) {
+            logger::error("Cannot advance loading media {}: decoder error {}", instanceHandle, static_cast<uint32_t>(header.errorCode));
+            return MF_Result::InternalError;
+        }
+        videoEnded = header.command == CMD_NONE && header.decoderState == STATE_IDLE && header.frameIndex > 0;
+    }
+
+    const bool hasNext = nextMediaPath && *nextMediaPath;
+    instance->endsAtTimeLimit = !hasNext || instance->mediaPath != nextMediaPath;
+
+    const bool timedOut = TimeLimitRemaining(*instance) <= 0.0f;
+    if (!videoEnded && !timedOut) {
+        return MF_Result::Ok;
+    }
+    if (!hasNext) {
+        instance->blackedOut = true;
+        if (decoder && decoder->currentInstanceHandle == instanceHandle && decoder->audioHeader) {
+            decoder->audioHeader->volume = 0.0f;
+        }
+        return MF_Result::Ok;
+    }
+    if (!videoEnded && !instance->endsAtTimeLimit) {
+        return MF_Result::Ok;
+    }
+    const MF_Result result = DestroyMediaInstance_Internal(instanceHandle);
+    if (result == MF_Result::Ok) {
+        LoadScreenHold::AwaitNextMedia();
+        *outRetired = true;
+    }
+    return result;
 }
 
 static MF_Result DestroyMediaInstance_Internal(MediaInstanceHandle instanceHandle)

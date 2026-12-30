@@ -1,6 +1,7 @@
 // LoadScreenHold.cpp (MediaFramework)
 #include "LoadScreenHold.h"
 #include "Globals.h"
+#include "PlaybackFade.h"
 #include "Renderer.h"
 
 #include <Scaleform/G/GFx_ASMovieRootBase.h>
@@ -44,6 +45,9 @@ namespace LoadScreenHold
 
             std::vector<std::pair<std::uint64_t, float>> volumes;  // Decoder id, volume before the fade
             bool wasDown{ true };
+            bool fadeAtMediaEnd{ false };
+            bool awaitingMedia{ false };
+            std::uint64_t nextInstanceId{ 0 };
         };
 
         // Guarded by g_videoMutex
@@ -67,8 +71,9 @@ namespace LoadScreenHold
             }
         }
 
-        void BeginFade()
+        void BeginFade(bool fadeAtMediaEnd = false)
         {
+            g_session.fadeAtMediaEnd = fadeAtMediaEnd;
             g_session.volumes.clear();
             for (const auto& [id, instance] : g_mediaInstances) {
                 if (id < g_session.firstInstanceId) {
@@ -129,6 +134,12 @@ namespace LoadScreenHold
             if (s.mode == LoadScreenHoldMode::Off) {
                 BeginFade();
             } else {
+                if (s.mode == LoadScreenHoldMode::UntilMediaEnds) {
+                    if (Decoder* decoder = GetDecoder(media->decoderHandle);
+                        decoder && decoder->currentInstanceHandle == media->id && decoder->videoHeader) {
+                        decoder->videoHeader->stopAtBoundary = 1;
+                    }
+                }
                 SetPhase(Phase::Holding);
             }
             return true;
@@ -149,6 +160,7 @@ namespace LoadScreenHold
                 // The boot loading screen must close normally: held, it stays open behind the main menu
                 // and the next load reuses it, so plugins never see LoadingMenu open
                 SetPhase(g_gameDataReady.load() ? Phase::Armed : Phase::Idle);
+                g_session.awaitingMedia = false;
                 break;
             }
             case RE::UI_MESSAGE_TYPE::kHide: {
@@ -160,10 +172,14 @@ namespace LoadScreenHold
                 if (g_session.phase == Phase::Armed && !g_mainMenuOpen.load() && g_resources.originalPresent && BeginHold()) {
                     return RE::UI_MESSAGE_RESULTS::kIgnore;
                 }
+                if (g_session.phase == Phase::Armed) {
+                    SetPhase(Phase::Idle);
+                }
                 break;
             }
             case RE::UI_MESSAGE_TYPE::kForceHide: {
                 std::scoped_lock lock(g_videoMutex);
+                g_session.awaitingMedia = false;
                 SetPhase(Phase::Idle);
                 break;
             }
@@ -201,12 +217,16 @@ namespace LoadScreenHold
         bool HasMediaEnded(std::uint64_t instanceId)
         {
             const MediaInstance* instance = GetMediaInstance(instanceId);
-            if (!instance || !instance->isActive.load() || instance->mediaComposition.visualType == VisualType::Image) {
+            if (!instance || !instance->isActive.load() || TimeLimitRemaining(*instance) <= 0.0f) {
                 return true;
+            }
+            // An image only has an end when it has a time limit
+            if (instance->mediaComposition.visualType == VisualType::Image) {
+                return instance->maxSeconds <= 0.0f;
             }
 
             const Decoder* decoder = GetDecoder(instance->decoderHandle);
-            if (!decoder || !decoder->videoHeader) {
+            if (!decoder || decoder->currentInstanceHandle != instanceId || !decoder->videoHeader) {
                 return true;
             }
 
@@ -220,6 +240,32 @@ namespace LoadScreenHold
             return header.command == CMD_NONE && header.decoderState == STATE_IDLE && header.frameIndex > 0;
         }
 
+        bool GetTimeToMediaBoundary(std::uint64_t instanceId, float& remaining)
+        {
+            const MediaInstance* instance = GetMediaInstance(instanceId);
+            if (!instance || !instance->isActive.load()) {
+                return false;
+            }
+            if (instance->mediaComposition.visualType != VisualType::Video) {
+                remaining = TimeLimitRemaining(*instance);
+                return instance->maxSeconds > 0.0f;
+            }
+            const Decoder* decoder = GetDecoder(instance->decoderHandle);
+            if (!decoder || decoder->currentInstanceHandle != instanceId || !decoder->videoHeader) {
+                return false;
+            }
+            const SharedVideoHeader& header = *decoder->videoHeader;
+            const float duration = header.videoDuration;
+            if (header.decoderState != STATE_PLAYING || header.frameIndex == 0 || duration <= 0.0f) {
+                return false;
+            }
+            const float position = header.videoPosition;
+            const double fps = header.videoFPS;
+            remaining = (std::min)(TimeLimitRemaining(*instance),
+                PlaybackFade::TimeToBoundary(duration, position, fps, header.reversePlayback != 0));
+            return true;
+        }
+
         class MenuSink : public RE::BSTEventSink<RE::MenuOpenCloseEvent>
         {
         public:
@@ -229,6 +275,7 @@ namespace LoadScreenHold
                     g_mainMenuOpen.store(event.opening);
                 } else if (event.menuName == "LoadingMenu" && !event.opening) {
                     std::scoped_lock lock(g_videoMutex);
+                    g_session.awaitingMedia = false;
                     SetPhase(g_session.phase == Phase::Closing ? Phase::Revealing : Phase::Idle);
                 }
                 return RE::BSEventNotifyControl::kContinue;
@@ -337,6 +384,16 @@ float4 PSMain() : SV_Target { return color; }
             const auto elapsed = static_cast<float>(GetTickCount64() - s.phaseStart);
             switch (s.phase) {
             case Phase::FadingOut:
+                if (s.fadeAtMediaEnd) {
+                    if (HasMediaEnded(s.instanceId)) {
+                        return 1.0f;
+                    }
+                    float remaining = 0.0f;
+                    if (GetTimeToMediaBoundary(s.instanceId, remaining)) {
+                        return PlaybackFade::Alpha(remaining, s.fadeSeconds);
+                    }
+                    return 0.0f;
+                }
                 return s.fadeSeconds > 0.0f ? (std::min)(1.0f, elapsed / (s.fadeSeconds * 1000.0f)) : 1.0f;
             case Phase::Closing:
                 return 1.0f;
@@ -401,17 +458,23 @@ float4 PSMain() : SV_Target { return color; }
             const auto elapsed = GetTickCount64() - s.phaseStart;
 
             switch (s.phase) {
-            case Phase::Holding:
+            case Phase::Holding: {
+                float remaining = 0.0f;
                 if (WasReleasePressed() ||
                     (s.mode == LoadScreenHoldMode::UntilMediaEnds && HasMediaEnded(s.instanceId))) {
                     BeginFade();
+                } else if (s.mode == LoadScreenHoldMode::UntilMediaEnds && s.fadeSeconds > 0.0f &&
+                    GetTimeToMediaBoundary(s.instanceId, remaining) && remaining <= s.fadeSeconds) {
+                    BeginFade(true);
                 }
                 break;
+            }
             case Phase::FadingOut: {
                 const float alpha = GetFadeAlpha();
                 SetFadeVolume(1.0f - alpha);
                 // A second press skips the rest of the fade
-                if (WasReleasePressed() || alpha >= 1.0f) {
+                if (WasReleasePressed() || (alpha >= 1.0f &&
+                    (!s.fadeAtMediaEnd || HasMediaEnded(s.instanceId)))) {
                     SetFadeVolume(0.0f);
                     SetPhase(Phase::Closing);
                     close = true;
@@ -441,9 +504,50 @@ float4 PSMain() : SV_Target { return color; }
         }
     }
 
+    bool IsHoldingUntilMediaEnds(std::uint64_t instanceId)
+    {
+        return g_session.instanceId == instanceId && g_session.mode == LoadScreenHoldMode::UntilMediaEnds &&
+            (g_session.phase == Phase::Holding || g_session.phase == Phase::FadingOut || g_session.phase == Phase::Closing);
+    }
+
+    bool CanAdvanceMedia()
+    {
+        return g_session.phase == Phase::Armed ||
+            (g_session.phase == Phase::Holding && g_session.mode == LoadScreenHoldMode::UntilKey);
+    }
+
+    bool IsShowingPrompt()
+    {
+        return g_session.phase == Phase::Holding && !g_session.prompt.empty();
+    }
+
+    void AwaitNextMedia()
+    {
+        g_session.awaitingMedia = true;
+        g_session.nextInstanceId = g_nextMediaInstanceId.load();
+    }
+
     void DrawFade(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* swapChain)
     {
-        const float alpha = GetFadeAlpha() * g_session.color[3];
+        bool black = g_session.awaitingMedia && (CanAdvanceMedia() || g_session.phase == Phase::Idle);
+        if (black && g_session.phase != Phase::Idle) {
+            for (const auto& [id, instance] : g_mediaInstances) {
+                if (id >= g_session.nextInstanceId && instance.isActive.load() && instance.srv) {
+                    if (instance.mediaComposition.visualType == VisualType::Image) {
+                        black = false;
+                    } else if (const Decoder* decoder = GetDecoder(instance.decoderHandle);
+                        decoder && decoder->currentInstanceHandle == id && decoder->videoHeader &&
+                        decoder->videoHeader->frameIndex > 0) {
+                        black = false;
+                    }
+                    if (!black) {
+                        g_session.awaitingMedia = false;
+                        break;
+                    }
+                }
+            }
+        }
+        const float alpha = black ? 1.0f : GetFadeAlpha() * g_session.color[3];
         if (alpha <= 0.0f) {
             return;
         }
@@ -462,7 +566,10 @@ float4 PSMain() : SV_Target { return color; }
         D3D11_TEXTURE2D_DESC desc{};
         backBuffer->GetDesc(&desc);
         const D3D11_VIEWPORT viewport{ 0.0f, 0.0f, static_cast<float>(desc.Width), static_cast<float>(desc.Height), 0.0f, 1.0f };
-        const float color[4]{ g_session.color[0], g_session.color[1], g_session.color[2], alpha };
+        const float color[4]{
+            black ? 0.0f : g_session.color[0], black ? 0.0f : g_session.color[1],
+            black ? 0.0f : g_session.color[2], alpha
+        };
 
         SavedStates states;
         states.Save(ctx);

@@ -143,6 +143,7 @@ namespace MediaFramework::INI
     {
         // [Media]
         repeatSetting repeatMode = repeatSetting::None;
+        float maxSeconds = 0.0f;
         bool resumePlayback = false;
         RenderMode renderMode = RenderMode::Fullscreen;
         float windowX = 0.0f, windowY = 0.0f, windowW = 1.0f, windowH = 1.0f;
@@ -283,6 +284,13 @@ namespace MediaFramework::INI
             outCommands.push_back(renderCmd);
         }
 
+        MediaCommandPacket repeatCmd{};
+        repeatCmd.type = MediaCommandType::SetRepeat;
+        repeatCmd.params.repeat.size = sizeof(RepeatParams);
+        repeatCmd.params.repeat.mode = config.repeatMode;
+        repeatCmd.params.repeat.maxSeconds = config.maxSeconds;
+        outCommands.push_back(repeatCmd);
+
         // Must follow SetRenderMode and precede Play
         if (config.holdMode != LoadScreenHoldMode::Off) {
             outCommands.push_back(BuildLoadScreenHoldPacket(config));
@@ -320,6 +328,16 @@ namespace MediaFramework::INI
                 };
                 
                 out = Parsers::ParseEnum(v.raw, mapping, repeatSetting::None);
+            }
+        );
+
+        schema.AddField<float>(
+            "Media", "MaxSeconds", 1, 0.0f,
+            &config.maxSeconds,
+            [](const IniValue& v, float& out, const SchemaContext&)
+            {
+                if (!v.exists) return;
+                out = Parsers::ParseFloat(v.raw, 0.0f, 0.0f, FLT_MAX);
             }
         );
 

@@ -146,6 +146,12 @@ bool EnsureTexture(ID3D11Device* device, Decoder& decoder, MediaInstance& instan
 		return true;
 	}
 
+	// The decoder acknowledges Play before it opens the file, so until the first frame the header still has
+	// the previous video's size. A texture of that size would reject every frame and show uninitialized memory
+	if (decoder.videoHeader->frameIndex == 0 || decoder.videoHeader->isReady == 0) {
+		return false;
+	}
+
 	instance.mediaWidth = (instance.mediaComposition.visualType == VisualType::Image) ? instance.mediaWidth : decoder.videoHeader->width;
 	instance.mediaHeight = (instance.mediaComposition.visualType == VisualType::Image) ? instance.mediaHeight : decoder.videoHeader->height;
 
